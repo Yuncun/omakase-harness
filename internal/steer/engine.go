@@ -39,7 +39,7 @@ func (e *Engine) On() error {
 		return err
 	}
 	e.Store.State.Checkouts[e.Repo.Root] = true
-	if err := e.captureMode(true); err != nil {
+	if err := e.captureMode(true, false); err != nil {
 		return err
 	}
 	if err := e.stamp(); err != nil {
@@ -52,7 +52,7 @@ func (e *Engine) On() error {
 // shipped. Your files are safe in the store.
 func (e *Engine) Off() error {
 	if e.IsOn() {
-		if err := e.capture(); err != nil {
+		if err := e.captureMode(false, true); err != nil {
 			return err
 		}
 	}
@@ -60,11 +60,42 @@ func (e *Engine) Off() error {
 		return err
 	}
 	e.Store.State.Checkouts[e.Repo.Root] = false
+	// The exclude block lives in the shared .git and covers every
+	// worktree: it stays as long as any checkout is still on.
+	if e.anyCheckoutOn() {
+		if err := e.writeExcludeBlock(e.excludeLines()); err != nil {
+			return err
+		}
+	} else if err := e.writeExcludeBlock(nil); err != nil {
+		return err
+	}
 	return e.Store.Save()
+}
+
+func (e *Engine) anyCheckoutOn() bool {
+	for _, on := range e.Store.State.Checkouts {
+		if on {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) excludeLines() []string {
+	var lines []string
+	for rel := range e.Store.State.Files {
+		lines = append(lines, "/"+rel)
+	}
+	return lines
 }
 
 // Forget is the uninstall path: off, hooks removed, store slot deleted.
 func (e *Engine) Forget() error {
+	for root, on := range e.Store.State.Checkouts {
+		if on && root != e.Repo.Root {
+			return fmt.Errorf("omakase is still on in %s — turn it off there first", root)
+		}
+	}
 	if err := e.Off(); err != nil {
 		return err
 	}
@@ -83,7 +114,7 @@ func (e *Engine) Sync() error {
 	if !e.IsOn() {
 		return nil
 	}
-	if err := e.capture(); err != nil {
+	if err := e.captureMode(false, false); err != nil {
 		return err
 	}
 	if err := e.stamp(); err != nil {
@@ -97,15 +128,17 @@ func (e *Engine) Sync() error {
 // capture records what the user changed under managed paths. It runs
 // before stamp so deliberate changes are saved before the layer is
 // re-applied.
-func (e *Engine) capture() error { return e.captureMode(false) }
-
-// captureMode: turningOn means the disk currently shows the OFF state
-// (team content, your added files absent) — that disk state was made by
-// omakase, not the user, so it must not be read as the user giving
-// files up. Changes the user made while off ARE picked up: a layered
-// path whose disk content matches neither the team nor your stored
-// version is a fresh edit and becomes yours.
-func (e *Engine) captureMode(turningOn bool) error {
+//
+// The one dangerous misreading capture must avoid: a layered file whose
+// disk content matches the team's. When the USER made that happen (they
+// put the team's content back, then ran off) it means "I give this file
+// up" and the entry is dropped. But git makes the same disk state on
+// its own — a checkout clobbering an ignored personal file, the OFF
+// state itself — and then dropping the entry would silently destroy the
+// user's only copy. So only Off() may treat it as a revert
+// (forgetOnRevert); hook syncs and On() never do — stamp simply puts
+// the stored version back.
+func (e *Engine) captureMode(turningOn, forgetOnRevert bool) error {
 	headFiles, err := e.Repo.headManagedFiles()
 	if err != nil {
 		return err
@@ -144,14 +177,16 @@ func (e *Engine) captureMode(turningOn bool) error {
 			case entry == nil:
 				// Unchanged team file: not yours.
 			case entry.Kind == KindEdited, entry.Kind == KindAdded:
-				if turningOn {
-					// The off state naturally shows team content here;
-					// the user gave nothing up. Stamp will re-apply yours.
+				if !forgetOnRevert {
+					// Git (or the off state) can produce team content
+					// here on its own — a checkout clobbering an ignored
+					// personal file, unstamp itself. Only Off() reads it
+					// as the user giving the file up; otherwise stamp
+					// re-applies yours.
 					break
 				}
-				// While on, disk is authoritative: your version now
-				// matches the team's (they took your change, or you put
-				// theirs back) — nothing left to keep.
+				// The user put the team's content back and is turning
+				// off: nothing left to keep.
 				e.Repo.setSkipWorktree(rel, false)
 				e.Store.Forget(rel)
 			case entry.Kind == KindDeleted:
@@ -243,11 +278,7 @@ func (e *Engine) beginEdit(rel string, disk, head []byte) error {
 // stamp makes the working copy equal to the team state plus your layer.
 // Idempotent; safe to re-run after any git operation.
 func (e *Engine) stamp() error {
-	var excludeLines []string
-	for rel := range e.Store.State.Files {
-		excludeLines = append(excludeLines, "/"+rel)
-	}
-	if err := e.writeExcludeBlock(excludeLines); err != nil {
+	if err := e.writeExcludeBlock(e.excludeLines()); err != nil {
 		return err
 	}
 	for rel, entry := range e.Store.State.Files {
@@ -257,6 +288,19 @@ func (e *Engine) stamp() error {
 			ours, err := os.ReadFile(e.Store.OursPath(rel))
 			if err != nil {
 				return err
+			}
+			if head, inHead, _ := e.Repo.headContent(rel); inHead {
+				// The team now ships a file at a path you had added:
+				// yours stays in effect, tracked as an edit of theirs.
+				if err := e.Store.WriteBase(rel, head); err != nil {
+					return err
+				}
+				entry.Kind = KindEdited
+				e.Store.SetNotice(rel, "the team now has its own "+rel+"; your version is in effect")
+				if err := e.stampEdit(rel, abs); err != nil {
+					return err
+				}
+				continue
 			}
 			disk, derr := os.ReadFile(abs)
 			if derr != nil || !bytes.Equal(disk, ours) {
@@ -372,7 +416,7 @@ func (e *Engine) unstamp() error {
 			}
 		}
 	}
-	return e.writeExcludeBlock(nil)
+	return nil
 }
 
 // ---- helpers ----
