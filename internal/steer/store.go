@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -142,11 +141,6 @@ func (s *Store) WriteBase(rel string, content []byte) error {
 
 // Forget drops one path from the layer entirely.
 func (s *Store) Forget(rel string) {
-	if os.Getenv("OMAKASE_DEBUG") != "" {
-		buf := make([]byte, 4096)
-		n := runtime.Stack(buf, false)
-		fmt.Fprintf(os.Stderr, "DEBUG Forget %s\n%s\n", rel, buf[:n])
-	}
 	delete(s.State.Files, rel)
 	os.Remove(s.OursPath(rel))
 	os.Remove(s.BasePath(rel))

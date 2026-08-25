@@ -3,6 +3,7 @@ package steer
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -14,10 +15,19 @@ type Repo struct {
 	CommonDir string // shared .git dir across worktrees
 }
 
+// reentryGuard marks git commands omakase itself runs, so the hooks
+// those commands fire do not start a second, conflicting sync.
+const reentryGuard = "OMAKASE_INTERNAL"
+
+// InternalCall reports whether this process was started by a git hook
+// that omakase's own git command triggered.
+func InternalCall() bool { return os.Getenv(reentryGuard) != "" }
+
 // git runs a git command in the repo and returns stdout with the
 // trailing newline trimmed.
 func (r *Repo) git(args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", r.Root}, args...)...)
+	cmd.Env = append(os.Environ(), reentryGuard+"=1")
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
@@ -30,6 +40,7 @@ func (r *Repo) git(args ...string) (string, error) {
 // gitBytes is git() for content that may not be text.
 func (r *Repo) gitBytes(args ...string) ([]byte, error) {
 	cmd := exec.Command("git", append([]string{"-C", r.Root}, args...)...)
+	cmd.Env = append(os.Environ(), reentryGuard+"=1")
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb

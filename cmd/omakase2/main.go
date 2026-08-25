@@ -50,8 +50,13 @@ func main() {
 	case "status":
 		render(eng.Status())
 	case "sync":
-		// Hook entry point: silent, and never fails the calling git command.
-		_ = eng.Sync()
+		// Hook entry point: silent, and never fails the calling git
+		// command. When the calling git command was run by omakase
+		// itself, this is a reentrant hook firing — that sync is already
+		// in progress, so do nothing.
+		if !steer.InternalCall() {
+			_ = eng.Sync()
+		}
 	default:
 		usage()
 		os.Exit(2)

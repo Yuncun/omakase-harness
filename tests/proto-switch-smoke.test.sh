@@ -26,7 +26,7 @@ checknot() {
 git init -q --bare "$WORK/origin.git"
 git clone -q "$WORK/origin.git" "$WORK/seed"
 cd "$WORK/seed"
-echo "team rules v1" > AGENTS.md
+printf 'team rules v1\n\nsection A\n\nsection B\n' > AGENTS.md
 mkdir -p .claude/skills/teamskill
 echo "team skill" > .claude/skills/teamskill/SKILL.md
 echo "package main" > main.go
@@ -37,12 +37,13 @@ git clone -q "$WORK/origin.git" "$WORK/me"
 cd "$WORK/me"
 
 "$OMA" on >/dev/null
-check "on registers"            grep -q '"'"$WORK/me"'": true' "$OMAKASE_STORE_DIR"/*/omakase.json
+ME_ROOT="$(git rev-parse --show-toplevel)"
+check "on registers"            grep -q "\"$ME_ROOT\": true" "$OMAKASE_STORE_DIR"/*/omakase.json
 
 # add own skill, edit team file, delete team skill
 mkdir -p .claude/skills/mine
 echo "my skill" > .claude/skills/mine/SKILL.md
-echo "my rules" > AGENTS.md
+printf 'my rules\n\nsection A\n\nsection B\n' > AGENTS.md
 rm -rf .claude/skills/teamskill
 echo "code change" >> main.go
 "$OMA" sync
@@ -79,7 +80,7 @@ check "resurrected file re-deleted" bash -c '! test -e .claude/skills/teamskill/
 
 # team updates the file we EDITED -> pull refuses (fail closed) -> off/pull/on merges
 cd "$WORK/seed"
-printf 'team rules v1\nteam appended line\n' > AGENTS.md
+printf 'team rules v1\n\nsection A\n\nsection B\nteam appended line\n' > AGENTS.md
 git add -A && git commit -qm "team edits AGENTS.md" && git push -q
 cd "$WORK/me"
 checknot "pull refused on edited overlap" git pull -q 2>/dev/null
@@ -91,6 +92,17 @@ check "pull works while off"     git pull -q
 "$OMA" on >/dev/null
 check "on merges team line in"   grep -q "team appended line" AGENTS.md
 check "on keeps my line"         grep -q "my rules" AGENTS.md
+
+# team edits the SAME line we edited -> conflict -> ours stands + notice
+cd "$WORK/seed"
+git pull -q
+printf 'team rules v2 final\n\nsection A\n\nsection B\nteam appended line\n' > AGENTS.md
+git add -A && git commit -qm "team rewrites line 1" && git push -q
+cd "$WORK/me"
+"$OMA" off >/dev/null && git pull -q && "$OMA" on >/dev/null
+check "conflict: mine stands"    grep -q "my rules" AGENTS.md
+checknot "conflict: theirs line1 not taken" grep -q "team rules v2 final" AGENTS.md
+check "conflict: notice shown"   bash -c '"$0" status | grep -q "note:"' "$OMA"
 
 # off -> working copy identical to a fresh clone
 "$OMA" off >/dev/null
