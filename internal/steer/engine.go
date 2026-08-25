@@ -257,6 +257,13 @@ func (e *Engine) captureMode(turningOn, forgetOnRevert bool) error {
 			// recorded as deleted so branches that do track it stay clean.
 			e.Store.Forget(rel)
 			e.Store.State.Files[rel] = &FileEntry{Kind: KindDeleted}
+		case KindDeleted:
+			// Deliberately kept. "Gone from disk and HEAD" cannot tell
+			// "the team also deleted it" (entry is stale) from "this
+			// branch never had it" (dropping the entry would un-delete
+			// the file on branches that do). A stale deletion entry
+			// costs a wrong count in status; the other mistake loses a
+			// deletion. Known cosmetic wart.
 		}
 	}
 	return nil

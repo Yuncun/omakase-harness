@@ -180,23 +180,10 @@ check "6 second off-time edit is captured"    grep -q 'second edit' AGENTS.md
 check "6 still clean to git"                  gitclean
 
 echo "--- 7. team ships a file where you added one ---"
-# Two routes reach the same situation; both are broken today, differently.
+# Two routes reach the same collision; both must end the same way — your
+# version in effect, the entry reclassified as an edit of the team's file,
+# skip-worktree set so git sees nothing, and a note in status.
 # Route A: pull while ON. Route B: off, pull, on.
-#
-# KNOWN-BUG (route A) — silent loss of your file.
-#   expected: your version stays in effect on disk, the entry becomes
-#             `edited`, and status carries the "the team now has its own
-#             ..." note that internal/steer/engine.go already writes.
-#   actual:   git overwrites the file during the pull (it is ignored via
-#             .git/info/exclude, so git feels free to clobber it), so by
-#             the time the post-merge sync runs, disk == HEAD. capture
-#             then takes the "your version now matches the team's —
-#             nothing left to keep" branch and calls Store.Forget, which
-#             deletes ours/ and base/ too. The file is gone from disk AND
-#             from the store, with no notice. The engine's own
-#             KindAdded collision branch is unreachable by this route.
-#   repro:    on; add .claude/skills/x/SKILL.md; sync; team commits its
-#             own .claude/skills/x/SKILL.md; git pull.
 seed s7
 printf 'team rules\n' > AGENTS.md
 echo "package main" > main.go
@@ -214,26 +201,18 @@ git add -A && git commit -qm "team adds x" && git push -q
 cd "$WORK/s7-me"
 git pull -q 2>/dev/null
 "$OMA" sync
-# KNOWN-BUG: these four checks pin the broken behavior, not the wanted one.
-check "7A KNOWN-BUG team content won on disk" grep -q 'team version of x' .claude/skills/x/SKILL.md
-check "7A KNOWN-BUG my file left the layer"   scount 0
-checknot "7A KNOWN-BUG no note was shown"     sgrep "note:"
-checknot "7A KNOWN-BUG store copy destroyed"  bash -c 'ls "$OMAKASE_STORE_DIR"/s7-me-*/ours/.claude/skills/x/SKILL.md'
-check "7A nothing leaks to git at least"      gitclean
+check "7A my version stays in effect"         grep -q 'my version of x' .claude/skills/x/SKILL.md
+check "7A entry became edited"                sgrep "edited   .claude/skills/x/SKILL.md"
+check "7A status carries the collision note"  sgrep "note: the team now has its own .claude/skills/x/SKILL.md"
+check "7A store still holds my version"       bash -c 'grep -q "my version of x" "$OMAKASE_STORE_DIR"/s7-me-*/ours/.claude/skills/x/SKILL.md'
+check "7A skip-worktree now set"              bash -c 'git ls-files -v .claude/skills/x/SKILL.md | grep -q "^S"'
+check "7A nothing leaks to git"               gitclean
+"$OMA" off >/dev/null
+check "7A off shows the team version"         grep -q 'team version of x' .claude/skills/x/SKILL.md
+"$OMA" on >/dev/null
+check "7A on brings mine back"                grep -q 'my version of x' .claude/skills/x/SKILL.md
 
-# KNOWN-BUG (route B) — your file becomes a visible git modification.
-#   expected: same as route A's expectation — entry `edited`, path
-#             skip-worktree'd, git status clean.
-#   actual:   at `on`, captureMode(turningOn) hits the KindAdded case of
-#             the disk==head branch and breaks without reclassifying, so
-#             the entry stays `added`. stamp's KindAdded case writes your
-#             bytes over the now-tracked path but never sets
-#             skip-worktree, and .git/info/exclude does not apply to
-#             tracked files. `git status` shows ` M` on the team's file,
-#             so `git commit -a` / `git add -A` would push your personal
-#             steering file to the team.
-#   repro:    on; add .claude/skills/y/SKILL.md; sync; off; team commits
-#             its own .claude/skills/y/SKILL.md; git pull; on.
+# Route B: the collision arrives while omakase is off.
 "$OMA" off >/dev/null
 mkdir -p .claude/skills/y
 printf 'my version of y\n' > .claude/skills/y/SKILL.md
@@ -248,12 +227,11 @@ git add -A && git commit -qm "team adds y" && git push -q
 cd "$WORK/s7-me"
 check "7B pull works while off"               git pull -q
 "$OMA" on >/dev/null
-check "7B my version is in effect on disk"    grep -q 'my version of y' .claude/skills/y/SKILL.md
-# KNOWN-BUG: the entry should have become `edited`, and git should see nothing.
-check "7B KNOWN-BUG entry still says added"   sgrep "added    .claude/skills/y/SKILL.md"
-checknot "7B KNOWN-BUG git sees my content"   gitclean
-check "7B KNOWN-BUG it is a modification"     gitshows ".claude/skills/y/SKILL.md"
-checknot "7B KNOWN-BUG skip-worktree not set" bash -c 'git ls-files -v .claude/skills/y/SKILL.md | grep -q "^S"'
+check "7B my version is in effect"            grep -q 'my version of y' .claude/skills/y/SKILL.md
+check "7B entry became edited"                sgrep "edited   .claude/skills/y/SKILL.md"
+check "7B status carries the note"            sgrep "note: the team now has its own .claude/skills/y/SKILL.md"
+check "7B skip-worktree set"                  bash -c 'git ls-files -v .claude/skills/y/SKILL.md | grep -q "^S"'
+check "7B nothing leaks to git"               gitclean
 
 echo "--- 8. a repo with no commits ---"
 git init -q "$WORK/s8-me"
