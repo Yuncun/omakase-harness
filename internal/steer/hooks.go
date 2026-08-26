@@ -12,7 +12,10 @@ import (
 // directory so every worktree is covered; sync itself checks each
 // checkout's own on/off state. A hook line must never break or slow the
 // user's git: errors are swallowed, output goes nowhere.
-var hookNames = []string{"post-merge", "post-checkout", "post-rewrite"}
+// pre-commit is load-bearing for the no-push promise: it captures and
+// unstages layer changes made since the last git event, so a routine
+// add-all commit cannot carry them.
+var hookNames = []string{"pre-commit", "post-merge", "post-checkout", "post-rewrite"}
 
 const hookBegin = "# >>> omakase >>>"
 const hookEnd = "# <<< omakase <<<"
@@ -33,11 +36,26 @@ func (e *Engine) hookBlock() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s\n%q sync >/dev/null 2>&1 || true\n%s\n", hookBegin, exe, hookEnd), nil
+	// POSIX single quotes: the only shell-safe literal quoting. %q would
+	// leave $ and backticks live inside double quotes.
+	quoted := "'" + strings.ReplaceAll(exe, "'", `'\''`) + "'"
+	return fmt.Sprintf("%s\n%s sync >/dev/null 2>&1 || true\n%s\n", hookBegin, quoted, hookEnd), nil
 }
+
+// HooksPathError: the repo routes git hooks to a tracked in-repo
+// directory; installing there would change team files.
+type HooksPathError struct{ Dir string }
+
+func (e *HooksPathError) Error() string { return "hooks directory is inside the repo: " + e.Dir }
 
 func (e *Engine) installHooks() error {
 	dir := e.hooksDir()
+	if rel, err := filepath.Rel(e.Repo.Root, dir); err == nil &&
+		!strings.HasPrefix(rel, "..") && !strings.HasPrefix(filepath.ToSlash(rel), ".git/") {
+		if gd, err := filepath.Rel(e.Repo.GitDir, dir); err != nil || strings.HasPrefix(gd, "..") {
+			return &HooksPathError{Dir: dir}
+		}
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -49,6 +67,11 @@ func (e *Engine) installHooks() error {
 		path := filepath.Join(dir, name)
 		existing, _ := os.ReadFile(path)
 		content := stripHookBlock(string(existing))
+		if first, _, _ := strings.Cut(content, "\n"); strings.HasPrefix(first, "#!") &&
+			!strings.Contains(first, "sh") {
+			// A hook in another language can't take an appended sh line.
+			return &HooksPathError{Dir: path}
+		}
 		if content == "" {
 			content = "#!/bin/sh\n"
 		}
@@ -57,6 +80,10 @@ func (e *Engine) installHooks() error {
 		}
 		content += block
 		if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+			return err
+		}
+		// WriteFile keeps an existing file's mode; hooks must be runnable.
+		if err := os.Chmod(path, 0o755); err != nil {
 			return err
 		}
 	}

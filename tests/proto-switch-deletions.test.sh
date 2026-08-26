@@ -59,7 +59,7 @@ team_push() {
 
 # kind_is <path> <kind>: the store records this path with this kind.
 kind_is() {
-  cat "$OMAKASE_STORE_DIR"/*/omakase.json 2>/dev/null | tr -d ' \n' | grep -q "\"$1\":{\"kind\":\"$2\"}"
+  cat "$OMAKASE_STORE_DIR"/*/omakase.json 2>/dev/null | tr -d ' \n' | grep -q "\"$1\":{\"kind\":\"$2\""
 }
 # in_layer <path>: the store has any entry for this path.
 in_layer() {

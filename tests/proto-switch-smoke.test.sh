@@ -37,8 +37,7 @@ git clone -q "$WORK/origin.git" "$WORK/me"
 cd "$WORK/me"
 
 "$OMA" on >/dev/null
-ME_ROOT="$(git rev-parse --show-toplevel)"
-check "on registers"            grep -q "\"$ME_ROOT\": true" "$OMAKASE_STORE_DIR"/*/omakase.json
+check "on registers"            test -f .git/omakase-on
 
 # add own skill, edit team file, delete team skill
 mkdir -p .claude/skills/mine

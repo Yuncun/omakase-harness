@@ -203,7 +203,7 @@ git pull -q 2>/dev/null
 "$OMA" sync
 check "7A my version stays in effect"         grep -q 'my version of x' .claude/skills/x/SKILL.md
 check "7A entry became edited"                sgrep "edited   .claude/skills/x/SKILL.md"
-check "7A status carries the collision note"  sgrep "note: the team now has its own .claude/skills/x/SKILL.md"
+check "7A status carries the collision note"  sgrep "note: the team now ships its own .claude/skills/x/SKILL.md"
 check "7A store still holds my version"       bash -c 'grep -q "my version of x" "$OMAKASE_STORE_DIR"/s7-me-*/ours/.claude/skills/x/SKILL.md'
 check "7A skip-worktree now set"              bash -c 'git ls-files -v .claude/skills/x/SKILL.md | grep -q "^S"'
 check "7A nothing leaks to git"               gitclean
@@ -229,7 +229,7 @@ check "7B pull works while off"               git pull -q
 "$OMA" on >/dev/null
 check "7B my version is in effect"            grep -q 'my version of y' .claude/skills/y/SKILL.md
 check "7B entry became edited"                sgrep "edited   .claude/skills/y/SKILL.md"
-check "7B status carries the note"            sgrep "note: the team now has its own .claude/skills/y/SKILL.md"
+check "7B status carries the note"            sgrep "note: the team now ships its own .claude/skills/y/SKILL.md"
 check "7B skip-worktree set"                  bash -c 'git ls-files -v .claude/skills/y/SKILL.md | grep -q "^S"'
 check "7B nothing leaks to git"               gitclean
 
@@ -272,7 +272,7 @@ check "9 deleted label"                       sgrep "^  deleted  CLAUDE.md$"
 check "9 points at the store"                 sgrep "your files live in "
 "$OMA" off >/dev/null
 check "9 off says off"                        sgrep "^off — "
-check "9 off says files are waiting"          sgrep "3 files waiting in your layer"
+check "9 off says files are waiting"          sgrep "3 files of yours kept"
 
 echo "--- 10. byte fidelity: no trailing newline, UTF-8 ---"
 seed s10

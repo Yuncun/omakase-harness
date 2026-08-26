@@ -2,11 +2,15 @@ package steer
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -16,6 +20,17 @@ type Engine struct {
 	Repo  *Repo
 	Store *Store
 }
+
+// StillOnError: uninstall refused because another working copy of this
+// repo still has omakase on.
+type StillOnError struct{ Root string }
+
+func (e *StillOnError) Error() string { return "omakase is still on in " + e.Root }
+
+// OpInProgressError: the repo is mid-merge/rebase; omakase waits.
+type OpInProgressError struct{}
+
+func (e *OpInProgressError) Error() string { return "a merge or rebase is in progress" }
 
 func NewEngine(dir string) (*Engine, error) {
 	r, err := OpenRepo(dir)
@@ -29,20 +44,97 @@ func NewEngine(dir string) (*Engine, error) {
 	return &Engine{Repo: r, Store: s}, nil
 }
 
-func (e *Engine) IsOn() bool { return e.Store.State.Checkouts[e.Repo.Root] }
+// inOperation reports whether git is mid-merge/rebase/cherry-pick in
+// this working copy: capture must not read those transient states.
+func (e *Engine) inOperation() bool {
+	for _, marker := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge"} {
+		if _, err := os.Stat(filepath.Join(e.Repo.GitDir, marker)); err == nil {
+			return true
+		}
+	}
+	return e.Repo.hasUnmergedEntries()
+}
+
+// The ON marker lives in this working copy's own .git dir: renaming or
+// removing the working copy takes its marker with it, so the record can
+// never point at checkouts that no longer exist.
+func onMarker(gitDir string) string { return filepath.Join(gitDir, "omakase-on") }
+
+func (e *Engine) IsOn() bool {
+	_, err := os.Stat(onMarker(e.Repo.GitDir))
+	return err == nil
+}
+
+// otherCheckoutsOn lists the OTHER working copies of this repo that are
+// on: the main checkout's marker sits in the common dir, each linked
+// worktree's in common/worktrees/<name>/.
+func (e *Engine) otherCheckoutsOn() []string {
+	var on []string
+	candidates := []string{e.Repo.CommonDir}
+	if entries, err := os.ReadDir(filepath.Join(e.Repo.CommonDir, "worktrees")); err == nil {
+		for _, en := range entries {
+			if en.IsDir() {
+				candidates = append(candidates, filepath.Join(e.Repo.CommonDir, "worktrees", en.Name()))
+			}
+		}
+	}
+	for _, gd := range candidates {
+		if gd == e.Repo.GitDir {
+			continue
+		}
+		if _, err := os.Stat(onMarker(gd)); err == nil {
+			on = append(on, worktreeRootOf(gd))
+		}
+	}
+	return on
+}
+
+// worktreeRootOf resolves a git dir back to its working copy root, for
+// messages only; falls back to the git dir path.
+func worktreeRootOf(gd string) string {
+	if filepath.Base(gd) == ".git" {
+		return filepath.Dir(gd)
+	}
+	if b, err := os.ReadFile(filepath.Join(gd, "gitdir")); err == nil {
+		p := strings.TrimSpace(string(b)) // path of the worktree's .git file
+		return filepath.Dir(p)
+	}
+	return gd
+}
 
 // On turns the layer on for this working copy: first time also sets up
 // hooks. Any uncommitted steering-file changes present at this moment
 // become part of your layer.
 func (e *Engine) On() error {
+	if e.inOperation() {
+		return &OpInProgressError{}
+	}
+	unlock, err := e.Store.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := e.installHooks(); err != nil {
 		return err
 	}
-	e.Store.State.Checkouts[e.Repo.Root] = true
-	if err := e.captureMode(true, false); err != nil {
+	if err := os.WriteFile(onMarker(e.Repo.GitDir), []byte{}, 0o644); err != nil {
+		return err
+	}
+	if err := e.Store.WritePointer(e.Repo); err != nil {
+		return err
+	}
+	// Record intent before mutating the repo, so a failure mid-way
+	// leaves a record that explains the state.
+	if err := e.Store.Save(); err != nil {
+		return err
+	}
+	if err := e.captureMode(capOn); err != nil {
 		return err
 	}
 	if err := e.stamp(); err != nil {
+		return err
+	}
+	if err := e.unstageLayer(); err != nil {
 		return err
 	}
 	return e.Store.Save()
@@ -51,18 +143,28 @@ func (e *Engine) On() error {
 // Off lifts the layer: the working copy becomes exactly what the team
 // shipped. Your files are safe in the store.
 func (e *Engine) Off() error {
-	if e.IsOn() {
-		if err := e.captureMode(false, true); err != nil {
-			return err
-		}
+	if !e.IsOn() {
+		// Already off: doing the restore again would overwrite ordinary
+		// uncommitted git work with HEAD content. Nothing to do.
+		return nil
+	}
+	unlock, err := e.Store.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := e.captureMode(capOff); err != nil {
+		return err
 	}
 	if err := e.unstamp(); err != nil {
 		return err
 	}
-	e.Store.State.Checkouts[e.Repo.Root] = false
+	if err := os.Remove(onMarker(e.Repo.GitDir)); err != nil {
+		return err
+	}
 	// The exclude block lives in the shared .git and covers every
 	// worktree: it stays as long as any checkout is still on.
-	if e.anyCheckoutOn() {
+	if len(e.otherCheckoutsOn()) > 0 {
 		if err := e.writeExcludeBlock(e.excludeLines()); err != nil {
 			return err
 		}
@@ -72,29 +174,39 @@ func (e *Engine) Off() error {
 	return e.Store.Save()
 }
 
-func (e *Engine) anyCheckoutOn() bool {
-	for _, on := range e.Store.State.Checkouts {
-		if on {
-			return true
-		}
-	}
-	return false
-}
-
 func (e *Engine) excludeLines() []string {
 	var lines []string
 	for rel := range e.Store.State.Files {
-		lines = append(lines, "/"+rel)
+		lines = append(lines, "/"+escapeExcludePath(rel))
 	}
+	sort.Strings(lines)
 	return lines
+}
+
+// escapeExcludePath makes a literal path safe as a gitignore pattern:
+// pattern metacharacters are escaped, trailing spaces preserved. The
+// leading "/" the caller adds keeps ! and # from being pattern-initial.
+func escapeExcludePath(rel string) string {
+	var b strings.Builder
+	for _, r := range rel {
+		switch r {
+		case '\\', '[', ']', '*', '?':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	out := b.String()
+	trimmed := strings.TrimRight(out, " ")
+	if n := len(out) - len(trimmed); n > 0 {
+		out = trimmed + strings.Repeat("\\ ", n)
+	}
+	return out
 }
 
 // Forget is the uninstall path: off, hooks removed, store slot deleted.
 func (e *Engine) Forget() error {
-	for root, on := range e.Store.State.Checkouts {
-		if on && root != e.Repo.Root {
-			return fmt.Errorf("omakase is still on in %s — turn it off there first", root)
-		}
+	if others := e.otherCheckoutsOn(); len(others) > 0 {
+		return &StillOnError{Root: others[0]}
 	}
 	if err := e.Off(); err != nil {
 		return err
@@ -105,6 +217,8 @@ func (e *Engine) Forget() error {
 	if err := e.writeExcludeBlock(nil); err != nil {
 		return err
 	}
+	os.Remove(onMarker(e.Repo.GitDir))
+	os.Remove(pointerFile(e.Repo))
 	return os.RemoveAll(e.Store.Dir)
 }
 
@@ -114,13 +228,61 @@ func (e *Engine) Sync() error {
 	if !e.IsOn() {
 		return nil
 	}
-	if err := e.captureMode(false, false); err != nil {
+	if e.inOperation() {
+		// Mid-merge/rebase states are transient and partly git's,
+		// not the user's; the completing event re-fires a hook.
+		return nil
+	}
+	unlock, err := e.Store.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := e.captureMode(capSync); err != nil {
 		return err
 	}
 	if err := e.stamp(); err != nil {
 		return err
 	}
+	if err := e.unstageLayer(); err != nil {
+		return err
+	}
 	return e.Store.Save()
+}
+
+// unstageLayer resets index entries for layer paths back to HEAD, so a
+// `git add -A` that ran before omakase noticed the change cannot carry
+// a layer file into a commit. The pre-commit hook runs sync, which
+// makes this the last line of the no-push promise.
+func (e *Engine) unstageLayer() error {
+	if _, err := e.Repo.git("rev-parse", "--verify", "HEAD"); err != nil {
+		return nil // no commits yet: nothing staged against HEAD
+	}
+	staged := e.Repo.stagedPaths()
+	for _, rel := range e.sortedLayerPaths() {
+		if !staged[rel] {
+			continue
+		}
+		if err := e.Repo.unstage(rel); err != nil {
+			return err
+		}
+		// Reset rebuilt the index entry; put the flag back for team files.
+		if e.Repo.isTracked(rel) {
+			if err := e.Repo.setSkipWorktree(rel, true); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (e *Engine) sortedLayerPaths() []string {
+	paths := make([]string, 0, len(e.Store.State.Files))
+	for rel := range e.Store.State.Files {
+		paths = append(paths, rel)
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // ---- capture: read the working copy into the store ----
@@ -138,7 +300,18 @@ func (e *Engine) Sync() error {
 // user's only copy. So only Off() may treat it as a revert
 // (forgetOnRevert); hook syncs and On() never do — stamp simply puts
 // the stored version back.
-func (e *Engine) captureMode(turningOn, forgetOnRevert bool) error {
+// captureContext names who made the disk look the way it does.
+type captureContext int
+
+const (
+	capSync captureContext = iota // a git event; disk states may be git-made
+	capOn                         // turning on; disk shows the off state
+	capOff                        // turning off; the user's explicit moment
+)
+
+func (e *Engine) captureMode(ctx captureContext) error {
+	turningOn := ctx == capOn
+	forgetOnRevert := ctx == capOff
 	headFiles, err := e.Repo.headManagedFiles()
 	if err != nil {
 		return err
@@ -161,14 +334,19 @@ func (e *Engine) captureMode(turningOn, forgetOnRevert bool) error {
 		if err != nil {
 			return err
 		}
-		head, inHead, _ := e.Repo.headContent(rel)
+		head, inHead, herr := e.Repo.headContent(rel)
+		if herr != nil {
+			return herr
+		}
 		entry := e.Store.State.Files[rel]
 		switch {
 		case !inHead:
 			// The team has no version: this is your file.
 			if entry == nil {
-				e.Store.State.Files[rel] = &FileEntry{Kind: KindAdded}
+				entry = &FileEntry{Kind: KindAdded}
+				e.Store.State.Files[rel] = entry
 			}
+			entry.Mode = e.diskMode(rel)
 			if err := e.Store.WriteOurs(rel, disk); err != nil {
 				return err
 			}
@@ -186,8 +364,12 @@ func (e *Engine) captureMode(turningOn, forgetOnRevert bool) error {
 					break
 				}
 				// The user put the team's content back and is turning
-				// off: nothing left to keep.
-				e.Repo.setSkipWorktree(rel, false)
+				// off: nothing left to keep. The bit must clear before
+				// the record drops — a hidden file with no record is
+				// unfindable.
+				if err := e.Repo.setSkipWorktree(rel, false); err != nil {
+					return err
+				}
 				e.Store.Forget(rel)
 			case entry.Kind == KindDeleted:
 				// The file is back and identical to the team's. That is
@@ -206,13 +388,24 @@ func (e *Engine) captureMode(turningOn, forgetOnRevert bool) error {
 				if err := e.Store.WriteOurs(rel, disk); err != nil {
 					return err
 				}
+				// Editing the file after a conflict notice counts as
+				// resolving it: your new version was written knowing the
+				// team's change, so the team's current state becomes the
+				// new base and the notice clears.
+				if entry.ConflictHash != "" && contentHash(disk) != entry.ConflictHash {
+					if err := e.Store.WriteBase(rel, head); err != nil {
+						return err
+					}
+					entry.ConflictHash = ""
+					e.Store.SetNotice(rel, "")
+				}
 			case entry.Kind == KindAdded:
 				// The team now ships a file at a path you had added:
 				// your file stays in effect, tracked as an edit of theirs.
 				if err := e.beginEdit(rel, disk, head); err != nil {
 					return err
 				}
-				e.Store.SetNotice(rel, "the team now has its own "+rel+"; your version is in effect")
+				e.Store.SetNotice(rel, NoticeTeamTookPath)
 			case entry.Kind == KindDeleted:
 				// You recreated a deleted file with your own content.
 				if err := e.beginEdit(rel, disk, head); err != nil {
@@ -276,8 +469,18 @@ func (e *Engine) beginEdit(rel string, disk, head []byte) error {
 	if err := e.Store.WriteOurs(rel, disk); err != nil {
 		return err
 	}
-	e.Store.State.Files[rel] = &FileEntry{Kind: KindEdited}
+	e.Store.State.Files[rel] = &FileEntry{Kind: KindEdited, Mode: e.diskMode(rel)}
 	return e.Repo.setSkipWorktree(rel, true)
+}
+
+// diskMode reads a file's permission bits for preservation across
+// off/on (the exec bit on hook scripts above all).
+func (e *Engine) diskMode(rel string) uint32 {
+	info, err := os.Stat(filepath.Join(e.Repo.Root, filepath.FromSlash(rel)))
+	if err != nil {
+		return 0
+	}
+	return uint32(info.Mode().Perm())
 }
 
 // ---- stamp: write the layer onto the working copy ----
@@ -288,7 +491,45 @@ func (e *Engine) stamp() error {
 	if err := e.writeExcludeBlock(e.excludeLines()); err != nil {
 		return err
 	}
-	for rel, entry := range e.Store.State.Files {
+	var errs []error
+	for _, rel := range e.sortedLayerPaths() {
+		if err := e.stampOne(rel); err != nil {
+			// One bad file must not stop the rest of the layer from
+			// applying; collect and report.
+			errs = append(errs, fmt.Errorf("%s: %w", rel, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func entryMode(entry *FileEntry) uint32 {
+	if entry == nil {
+		return 0
+	}
+	return entry.Mode
+}
+
+func (e *Engine) stampOne(rel string) error {
+	entry := e.Store.State.Files[rel]
+	// A layer entry whose stored copy is gone (hand-deleted store,
+	// interrupted write) cannot be applied: drop it cleanly and say so,
+	// instead of failing the whole stamp with a raw file error.
+	if entry.Kind == KindAdded || entry.Kind == KindEdited {
+		if _, err := os.Stat(e.Store.OursPath(rel)); err != nil {
+			if entry.Kind == KindEdited && e.Repo.isTracked(rel) {
+				if err := e.Repo.setSkipWorktree(rel, false); err != nil {
+					return err
+				}
+				if err := e.Repo.restoreFromHead(rel); err != nil {
+					return err
+				}
+			}
+			e.Store.Forget(rel)
+			e.Store.SetNotice(rel, NoticeStoreBroken)
+			return nil
+		}
+	}
+	{
 		abs := filepath.Join(e.Repo.Root, filepath.FromSlash(rel))
 		switch entry.Kind {
 		case KindAdded:
@@ -296,27 +537,20 @@ func (e *Engine) stamp() error {
 			if err != nil {
 				return err
 			}
-			if head, inHead, _ := e.Repo.headContent(rel); inHead {
+			if head, inHead, herr := e.Repo.headContent(rel); herr != nil {
+				return herr
+			} else if inHead {
 				// The team now ships a file at a path you had added:
 				// yours stays in effect, tracked as an edit of theirs.
 				if err := e.Store.WriteBase(rel, head); err != nil {
 					return err
 				}
 				entry.Kind = KindEdited
-				e.Store.SetNotice(rel, "the team now has its own "+rel+"; your version is in effect")
-				if err := e.stampEdit(rel, abs); err != nil {
-					return err
-				}
-				continue
+				e.Store.SetNotice(rel, NoticeTeamTookPath)
+				return e.stampEdit(rel, abs)
 			}
-			disk, derr := os.ReadFile(abs)
-			if derr != nil || !bytes.Equal(disk, ours) {
-				if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-					return err
-				}
-				if err := os.WriteFile(abs, ours, 0o644); err != nil {
-					return err
-				}
+			if err := e.ensureDisk(abs, ours, entry.Mode); err != nil {
+				return err
 			}
 		case KindDeleted:
 			if e.Repo.isTracked(rel) {
@@ -324,7 +558,11 @@ func (e *Engine) stamp() error {
 					return err
 				}
 			}
-			if _, err := os.Stat(abs); err == nil {
+			// exactFileOnDisk guards case-insensitive filesystems: on
+			// macOS a stat of AGENTS.md also hits a renamed Agents.md,
+			// and removing that would destroy a file that was never
+			// captured.
+			if exactFileOnDisk(abs) {
 				if err := os.Remove(abs); err != nil {
 					return err
 				}
@@ -339,28 +577,61 @@ func (e *Engine) stamp() error {
 	return nil
 }
 
+// exactFileOnDisk reports whether a file with exactly this name (case
+// included) exists.
+func exactFileOnDisk(abs string) bool {
+	entries, err := os.ReadDir(filepath.Dir(abs))
+	if err != nil {
+		return false
+	}
+	name := filepath.Base(abs)
+	for _, en := range entries {
+		if en.Name() == name && !en.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) stampEdit(rel, abs string) error {
+	entry := e.Store.State.Files[rel]
 	ours, err := os.ReadFile(e.Store.OursPath(rel))
 	if err != nil {
 		return err
 	}
-	head, inHead, _ := e.Repo.headContent(rel)
+	head, inHead, herr := e.Repo.headContent(rel)
+	if herr != nil {
+		return herr
+	}
 	if !inHead {
 		// This branch has no team version: your file simply stands,
 		// covered by the exclude block.
-		return e.ensureDisk(abs, ours)
+		return e.ensureDisk(abs, ours, entryMode(entry))
 	}
 	if e.Repo.isTracked(rel) {
 		if err := e.Repo.setSkipWorktree(rel, true); err != nil {
 			return err
 		}
 	}
+	if bytes.Equal(ours, head) {
+		// Your version and the team's are now the same bytes: whatever
+		// stood between you is over. Adopt their state as the new base
+		// and clear any conflict.
+		if err := e.Store.WriteBase(rel, head); err != nil {
+			return err
+		}
+		if entry != nil {
+			entry.ConflictHash = ""
+		}
+		e.Store.SetNotice(rel, "")
+		return e.ensureDisk(abs, ours, entryMode(entry))
+	}
 	base, err := os.ReadFile(e.Store.BasePath(rel))
 	if err != nil {
 		return err
 	}
 	if bytes.Equal(head, base) {
-		return e.ensureDisk(abs, ours)
+		return e.ensureDisk(abs, ours, entryMode(entry))
 	}
 	// The team moved the file since you edited it: carry your change
 	// onto their new version.
@@ -369,8 +640,11 @@ func (e *Engine) stampEdit(rel, abs string) error {
 		return err
 	}
 	if conflict {
-		e.Store.SetNotice(rel, "the team changed "+rel+", which you also changed, in the same place — your version is in effect; edit the file to take their change in")
-		return e.ensureDisk(abs, ours)
+		if entry != nil && entry.ConflictHash == "" {
+			entry.ConflictHash = contentHash(ours)
+		}
+		e.Store.SetNotice(rel, NoticeConflict)
+		return e.ensureDisk(abs, ours, entryMode(entry))
 	}
 	if err := e.Store.WriteOurs(rel, merged); err != nil {
 		return err
@@ -378,19 +652,38 @@ func (e *Engine) stampEdit(rel, abs string) error {
 	if err := e.Store.WriteBase(rel, head); err != nil {
 		return err
 	}
+	if entry != nil {
+		entry.ConflictHash = ""
+	}
 	e.Store.SetNotice(rel, "")
-	return e.ensureDisk(abs, merged)
+	return e.ensureDisk(abs, merged, entryMode(entry))
 }
 
-func (e *Engine) ensureDisk(abs string, content []byte) error {
+func contentHash(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+func (e *Engine) ensureDisk(abs string, content []byte, mode uint32) error {
+	perm := os.FileMode(0o644)
+	if mode != 0 {
+		perm = os.FileMode(mode)
+	}
 	disk, err := os.ReadFile(abs)
 	if err == nil && bytes.Equal(disk, content) {
+		if info, serr := os.Stat(abs); serr == nil && info.Mode().Perm() != perm {
+			return os.Chmod(abs, perm)
+		}
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(abs, content, 0o644)
+	if err := os.WriteFile(abs, content, perm); err != nil {
+		return err
+	}
+	// WriteFile applies perm only on create, and through umask.
+	return os.Chmod(abs, perm)
 }
 
 // ---- unstamp: restore the pure team state ----
@@ -428,9 +721,11 @@ func (e *Engine) unstamp() error {
 
 // ---- helpers ----
 
-// diskManagedFiles walks the working copy for managed paths. The walk is
-// bounded: managed directory prefixes, plus a full-tree walk only for
-// basename patterns, skipping .git and common heavy directories.
+// diskManagedFiles walks the whole working copy for managed paths,
+// skipping .git, the shared skip set (matching headManagedFiles — a
+// one-sided skip reads as a deletion), submodule roots (their files
+// belong to another repo), and symlinks (managing a link would write
+// through it to a target possibly outside the repo).
 func (e *Engine) diskManagedFiles() ([]string, error) {
 	var files []string
 	root := e.Repo.Root
@@ -439,17 +734,20 @@ func (e *Engine) diskManagedFiles() ([]string, error) {
 			return nil
 		}
 		rel, rerr := filepath.Rel(root, p)
-		if rerr != nil {
+		if rerr != nil || rel == "." {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			switch d.Name() {
-			case ".git", "node_modules", "vendor", "target", "dist", "build":
-				if rel != "." {
-					return filepath.SkipDir
-				}
+			if d.Name() == ".git" || skippedDirNames[d.Name()] {
+				return filepath.SkipDir
 			}
+			if _, serr := os.Stat(filepath.Join(p, ".git")); serr == nil {
+				return filepath.SkipDir // submodule
+			}
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
 		if Managed(rel) {
@@ -498,8 +796,11 @@ func merge3(base, ours, theirs []byte) (merged []byte, conflict bool, err error)
 	if runErr == nil {
 		return out.Bytes(), false, nil
 	}
-	if ee, ok := runErr.(*exec.ExitError); ok && ee.ExitCode() > 0 && ee.ExitCode() < 128 {
-		return nil, true, nil // conflicts
+	if _, ok := runErr.(*exec.ExitError); ok {
+		// Conflicting lines, or content git cannot merge at all
+		// (binary files exit 255). Either way the outcome is the same:
+		// yours stands and a notice explains.
+		return nil, true, nil
 	}
 	return nil, false, fmt.Errorf("merge failed: %v", runErr)
 }

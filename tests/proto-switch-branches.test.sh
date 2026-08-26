@@ -168,7 +168,7 @@ check "4 worktree git clean"       test "$(git status --porcelain | wc -l | tr -
 check "4 main checkout still on"   test "$?" -eq 0
 "$OMA" on >/dev/null
 check "4 layer stamps in worktree" layer_intact
-check "4 both checkouts recorded on" test "$(grep -c ': true' "$(sjson)")" -eq 2
+check "4 both checkouts recorded on" bash -c 'test -f "$(git rev-parse --git-common-dir)/omakase-on" && ls "$(git rev-parse --git-common-dir)"/worktrees/*/omakase-on >/dev/null' 
 check "4 worktree git clean while on" test "$(git status --porcelain | wc -l | tr -d ' ')" -eq 0
 "$OMA" off >/dev/null
 check "4 worktree off = team state" bash -c 'grep -q "HEADER team" AGENTS.md && ! test -e .claude/skills/mine && test -f .claude/skills/teamskill/SKILL.md'

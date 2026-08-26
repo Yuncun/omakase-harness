@@ -72,14 +72,22 @@ func Managed(rel string) bool {
 	return false
 }
 
-// ManagedDirPrefixes returns the directory prefixes of the managed set,
-// used to bound filesystem walks.
-func ManagedDirPrefixes() []string {
-	var out []string
-	for _, p := range managedPatterns {
-		if p.kind == byPrefix {
-			out = append(out, p.val)
+// skippedDirNames are directory names never entered by the disk walk
+// and excluded from the HEAD enumeration: heavy generated trees where
+// steering files are copies, not sources. BOTH enumerations must apply
+// this list — a one-sided skip reads as a user deletion.
+var skippedDirNames = map[string]bool{
+	"node_modules": true, "vendor": true, "target": true,
+	"dist": true, "build": true,
+}
+
+// underSkippedDir reports whether any segment of the repo-relative path
+// is a skipped directory name.
+func underSkippedDir(rel string) bool {
+	for _, seg := range strings.Split(rel, "/") {
+		if skippedDirNames[seg] {
+			return true
 		}
 	}
-	return out
+	return false
 }
