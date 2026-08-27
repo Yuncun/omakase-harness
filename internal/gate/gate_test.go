@@ -979,3 +979,113 @@ func TestRunHook_HeartbeatRemovedOnFailure(t *testing.T) {
 		t.Fatal("heartbeat must be removed after a failing check")
 	}
 }
+
+// --- Load / LoadAdvisories / DeclaredCount --------------------------------
+
+// Load's missing-means-zero collapse is right for the runner but hides
+// absence; DeclaredCount is the probe's version, which must tell a
+// manifest-less install (-1) from a deliberate gateless one (0).
+func TestLoadAndDeclaredCount(t *testing.T) {
+	cases := []struct {
+		name         string
+		manifest     string // "" writes no manifest at all
+		wantGates    int
+		wantLoadErr  bool
+		wantDeclared int
+	}{
+		{name: "missing manifest", wantDeclared: -1},
+		{name: "header only, no gates", manifest: "name: h\nversion: 1\n", wantDeclared: 0},
+		{
+			name:         "two gates",
+			manifest:     "gate: a\n  hook: pre-commit\n  run: true\n\ngate: b\n  hook: pre-push\n  run: true\n",
+			wantGates:    2,
+			wantDeclared: 2,
+		},
+		{
+			name:         "unparseable manifest",
+			manifest:     "gate: g\n  hook: pre-commit\n  run: x\n  bogus: 1\n",
+			wantLoadErr:  true,
+			wantDeclared: -1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			omk := t.TempDir()
+			if tc.manifest != "" {
+				writeSnapshotManifest(t, omk, tc.manifest)
+			}
+			gates, err := Load(omk)
+			if (err != nil) != tc.wantLoadErr {
+				t.Fatalf("Load error = %v, want error: %v", err, tc.wantLoadErr)
+			}
+			if !tc.wantLoadErr && len(gates) != tc.wantGates {
+				t.Errorf("Load returned %d gates, want %d", len(gates), tc.wantGates)
+			}
+			if got := DeclaredCount(omk); got != tc.wantDeclared {
+				t.Errorf("DeclaredCount = %d, want %d", got, tc.wantDeclared)
+			}
+		})
+	}
+}
+
+// Advisories are fail-open everywhere Load's gate callers fail closed: a
+// missing or unparseable manifest yields none, never an error.
+func TestLoadAdvisoriesFailsOpen(t *testing.T) {
+	if got := LoadAdvisories(t.TempDir()); got != nil {
+		t.Errorf("LoadAdvisories on a missing manifest = %+v, want nil", got)
+	}
+	omk := t.TempDir()
+	writeSnapshotManifest(t, omk, "advisory: a\n  run: true\n  bogus: 1\n")
+	if got := LoadAdvisories(omk); got != nil {
+		t.Errorf("LoadAdvisories on an unparseable manifest = %+v, want nil", got)
+	}
+	omk = t.TempDir()
+	writeSnapshotManifest(t, omk, "advisory: a\n  run: true\n")
+	if got := LoadAdvisories(omk); len(got) != 1 || got[0].Name != "a" {
+		t.Errorf("LoadAdvisories = %+v, want the one declared advisory", got)
+	}
+}
+
+// --- globToRegexp ---------------------------------------------------------
+
+// The gate glob decides whether a change runs a gate, so a mistranslation
+// fails open (gate skipped on a change it owns) or closed (gate runs on
+// everything). `*` spans `/` by design.
+func TestGlobToRegexp(t *testing.T) {
+	cases := []struct {
+		pattern, path string
+		want          bool
+	}{
+		{"*.go", "main.go", true},
+		{"*.go", "internal/gate/gate.go", true}, // `*` spans directories
+		{"*.go", "main.rs", false},
+		{"go.mod", "go.mod", true},
+		{"go.mod", "gormod", false}, // the `.` is a literal, not any-char
+		{"go?mod", "go.mod", true},
+		{"go?mod", "go..mod", false},
+		{"docs/*", "docs/a/b.md", true},
+		{"docs/*", "src/a.md", false},
+		{"[ab].md", "a.md", true},
+		{"[ab].md", "c.md", false},
+		{"[!ab].md", "c.md", true},  // `[!` negates
+		{"[!ab].md", "a.md", false}, //
+		{"[]a].md", "].md", true},   // a `]` right after the open is literal
+		{"a[b.md", "a[b.md", true},  // an unterminated `[` is a literal `[`
+		{"café*", "café.go", true},  // multibyte literal stays intact
+		{"café*", "cafe.go", false},
+		{"a+b.md", "a+b.md", true}, // regexp metacharacters are quoted
+		{"a+b.md", "aab.md", false},
+	}
+	for _, tc := range cases {
+		if got := globToRegexp(tc.pattern).MatchString(tc.path); got != tc.want {
+			t.Errorf("glob %q vs %q = %v, want %v", tc.pattern, tc.path, got, tc.want)
+		}
+	}
+}
+
+// The cache must hand back the same compiled regexp, not recompile per call.
+func TestGlobToRegexpCaches(t *testing.T) {
+	if a, b := globToRegexp("*.cached"), globToRegexp("*.cached"); a != b {
+		t.Error("globToRegexp recompiled a pattern it already cached")
+	}
+}

@@ -485,3 +485,48 @@ func TestWireCmdShellSafety(t *testing.T) {
 		}
 	}
 }
+
+// stableWireBin normally mirrors the dispatchers' own path resolution; the
+// passed home is the fallback for a machine where no home dir resolves, so
+// the wire block never points at a bare relative path.
+func TestStableWireBinFallsBackToPassedHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("HOME is not the home-dir source on Windows")
+	}
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HOME", "")
+	home := t.TempDir()
+	want := filepath.Join(home, ".cache", "omakase", "bin", "current", "omakase")
+	if got := stableWireBin(home); got != want {
+		t.Fatalf("stableWireBin = %q, want %q", got, want)
+	}
+}
+
+// The heal hook's command must run the stable binary's session-start hook
+// and never fail the session, in the form the running host understands.
+func TestHealHookEntry(t *testing.T) {
+	e := healHookEntry()
+	if e["type"] != "command" {
+		t.Errorf("type = %v, want command", e["type"])
+	}
+	cmd, ok := e["command"].(string)
+	if !ok || !strings.Contains(cmd, "hook session-start") {
+		t.Fatalf("command = %v, want the session-start heal invocation", e["command"])
+	}
+	if !strings.Contains(cmd, "omakase/bin/current/omakase") {
+		t.Errorf("command must exec the machine-wide binary copy:\n%s", cmd)
+	}
+	if runtime.GOOS == "windows" {
+		// A SessionStart hook that exits non-zero is surfaced by the host
+		// every session, so the PowerShell form restores the sh `|| true`
+		// guarantee explicitly.
+		if !strings.Contains(cmd, "exit 0") {
+			t.Errorf("command must end in exit 0:\n%s", cmd)
+		}
+		if e["shell"] != "powershell" {
+			t.Errorf("shell = %v, want powershell on Windows", e["shell"])
+		}
+	} else if _, has := e["shell"]; has {
+		t.Errorf("shell key must be Windows-only, got %v", e["shell"])
+	}
+}

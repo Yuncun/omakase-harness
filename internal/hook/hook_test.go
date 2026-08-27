@@ -148,6 +148,111 @@ func TestMatches(t *testing.T) {
 	}
 }
 
+// StableBinPath must mirror the sh interpolation baked into Dispatcher:
+// ${XDG_CACHE_HOME:-$HOME/.cache}/omakase/bin/current/omakase. Any drift
+// between the two and the dispatchers exec a path init never refreshed.
+func TestStableBinPathFollowsXDGCacheHome(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	want := filepath.Join(cache, "omakase", "bin", "current", binName())
+	if got := StableBinPath(); got != want {
+		t.Errorf("StableBinPath() = %q, want %q", got, want)
+	}
+}
+
+func TestStableBinPathFallsBackToHomeCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("HOME is not the home-dir source on Windows")
+	}
+	home := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HOME", home)
+	want := filepath.Join(home, ".cache", "omakase", "bin", "current", binName())
+	if got := StableBinPath(); got != want {
+		t.Errorf("StableBinPath() = %q, want %q", got, want)
+	}
+}
+
+func TestStableBinPathEmptyWithoutHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("HOME is not the home-dir source on Windows")
+	}
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HOME", "")
+	if got := StableBinPath(); got != "" {
+		t.Errorf("StableBinPath() = %q, want \"\" when no home resolves", got)
+	}
+}
+
+func binName() string {
+	if runtime.GOOS == "windows" {
+		return "omakase.exe"
+	}
+	return "omakase"
+}
+
+// Write creates the hooks dir when it is missing — init runs against repos
+// whose .git/hooks was deleted.
+func TestWriteCreatesMissingHooksDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nested", "hooks")
+	if err := Write(dir, "post-checkout"); err != nil {
+		t.Fatalf("Write into a missing dir: %v", err)
+	}
+	if !Matches(filepath.Join(dir, "post-checkout"), "post-checkout") {
+		t.Error("dispatcher not written into the created dir")
+	}
+}
+
+func TestWriteEveryKnownHook(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range Names() {
+		if err := Write(dir, name); err != nil {
+			t.Fatalf("Write(%q): %v", name, err)
+		}
+		if !Matches(filepath.Join(dir, name), name) {
+			t.Errorf("%s: written file is not that hook's dispatcher", name)
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != len(Names()) {
+		t.Errorf("hooks dir holds %d entries, want %d: %v", len(entries), len(Names()), entries)
+	}
+}
+
+// A hooks dir that cannot be created fails the write instead of reporting a
+// wired hook — init's caller keys on the error.
+func TestWriteFailsWhenHooksDirIsAFile(t *testing.T) {
+	base := t.TempDir()
+	blocker := filepath.Join(base, "hooks")
+	if err := os.WriteFile(blocker, []byte("not a dir\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(blocker, "pre-commit"); err == nil {
+		t.Error("Write into a file-shaped hooks dir: want error, got nil")
+	}
+}
+
+// The rename is the commit point: when it cannot happen (destination is a
+// directory) Write reports the error and leaves no temp sibling behind.
+func TestWriteLeavesNoResidueWhenRenameFails(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "pre-push"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(dir, "pre-push"); err == nil {
+		t.Fatal("Write over a directory destination: want error, got nil")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp.") {
+			t.Errorf("temp sibling survived a failed Write: %s", e.Name())
+		}
+	}
+}
+
 // The git-lfs note (#190) appears exactly on the hooks git-lfs stubs
 // (pre-push, post-checkout among ours), so someone reading the hook file
 // learns the stock stub was displaced, not disabled.

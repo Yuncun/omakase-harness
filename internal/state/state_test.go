@@ -587,3 +587,115 @@ func TestWorktreeRootsPathWithNewlineAndSpace(t *testing.T) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------- TrackedUnder
+
+func TestTrackedUnderListsOnlyTrackedMatches(t *testing.T) {
+	dir := newTestRepo(t)
+	if err := os.Mkdir(filepath.Join(dir, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "AGENTS.md", "tracked\n")
+	writeFile(t, dir, filepath.Join(".claude", "rules.md"), "tracked\n")
+	writeFile(t, dir, "untracked.md", "not added\n")
+	runGitT(t, dir, "add", "AGENTS.md", ".claude/rules.md")
+
+	got := TrackedUnder(dir, []string{"AGENTS.md", ".claude", "untracked.md"})
+	want := []string{".claude/rules.md", "AGENTS.md"} // git's own (sorted) order
+	if len(got) != len(want) {
+		t.Fatalf("TrackedUnder = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("TrackedUnder[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// -z is load-bearing: newline-terminated ls-files C-quotes a name with a
+// space-and-quote or a control character, and a quoted name never matches a
+// path read from disk.
+func TestTrackedUnderKeepsHostileNamesRaw(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(`NTFS forbids " and newline in file names`)
+	}
+	dir := newTestRepo(t)
+	rel := "a \"quoted\"\nname.md"
+	writeFile(t, dir, rel, "x\n")
+	runGitT(t, dir, "add", "--", rel)
+
+	got := TrackedUnder(dir, []string{"."})
+	if len(got) != 1 || got[0] != rel {
+		t.Errorf("TrackedUnder = %q, want [%q]", got, rel)
+	}
+}
+
+func TestTrackedUnderNotARepoIsEmpty(t *testing.T) {
+	if got := TrackedUnder(t.TempDir(), []string{"AGENTS.md"}); got != nil {
+		t.Errorf("TrackedUnder outside a git repo = %q, want nil", got)
+	}
+}
+
+func TestTrackedUnderNoMatchIsEmpty(t *testing.T) {
+	dir := newTestRepo(t)
+	if got := TrackedUnder(dir, []string{"AGENTS.md"}); got != nil {
+		t.Errorf("TrackedUnder = %q, want nil", got)
+	}
+}
+
+// ---------------------------------------------------------------- SkipWorktreeUnder
+
+func TestSkipWorktreeUnderOnlyCountsSkipWorktree(t *testing.T) {
+	dir := newTestRepo(t)
+	writeFile(t, dir, "AGENTS.md", "skipped\n")
+	writeFile(t, dir, "CLAUDE.md", "plain\n")
+	writeFile(t, dir, "RULES.md", "assumed unchanged\n")
+	runGitT(t, dir, "add", "AGENTS.md", "CLAUDE.md", "RULES.md")
+	runGitT(t, dir, "commit", "-q", "-m", "init")
+	runGitT(t, dir, "update-index", "--skip-worktree", "AGENTS.md")
+	// assume-unchanged is a much weaker promise git feels free to break, so
+	// its lowercase status letter must not read as a deliberate overlay.
+	runGitT(t, dir, "update-index", "--assume-unchanged", "RULES.md")
+
+	got := SkipWorktreeUnder(dir, []string{"."})
+	if !got["AGENTS.md"] {
+		t.Error("skip-worktree path missing from the set")
+	}
+	if got["CLAUDE.md"] || got["RULES.md"] {
+		t.Errorf("set must hold only skip-worktree paths, got %v", got)
+	}
+}
+
+func TestSkipWorktreeUnderNotARepoIsNil(t *testing.T) {
+	if got := SkipWorktreeUnder(t.TempDir(), []string{"."}); got != nil {
+		t.Errorf("SkipWorktreeUnder outside a git repo = %v, want nil", got)
+	}
+}
+
+func TestSkipWorktreeUnderNoneMarkedIsEmpty(t *testing.T) {
+	dir := newTestRepo(t)
+	writeFile(t, dir, "AGENTS.md", "plain\n")
+	runGitT(t, dir, "add", "AGENTS.md")
+	if got := SkipWorktreeUnder(dir, []string{"."}); len(got) != 0 {
+		t.Errorf("SkipWorktreeUnder = %v, want empty", got)
+	}
+}
+
+// ---------------------------------------------------------------- UserRel
+
+// The ledger records slash-form paths on every platform; a Windows shell
+// tab-completes backslashes, and on Unix a backslash is a legal filename
+// byte that must survive untouched.
+func TestUserRel(t *testing.T) {
+	if got := UserRel(".claude/rules.md"); got != ".claude/rules.md" {
+		t.Errorf("UserRel = %q, want unchanged slash form", got)
+	}
+	got := UserRel(`.claude\rules.md`)
+	want := `.claude\rules.md`
+	if runtime.GOOS == "windows" {
+		want = ".claude/rules.md"
+	}
+	if got != want {
+		t.Errorf("UserRel(backslash form) = %q, want %q", got, want)
+	}
+}

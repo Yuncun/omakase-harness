@@ -650,3 +650,182 @@ func TestRenderStackMarkdown(t *testing.T) {
 		}
 	}
 }
+
+// ------------------------------------------------------------------ RunShow
+
+// The overview quotes only a sentence per layer, so the drill-in has to
+// print the file whole — an exact repo-relative path, a "~/" personal path,
+// and a substring of a scanned layer's display name all have to resolve.
+func TestRunShowResolvesPathsAndSubstrings(t *testing.T) {
+	root := newGitRepo(t)
+	home := t.TempDir()
+	writeFile(t, root, "CLAUDE.md", "# Root\n\nThe project rule.\n")
+	writeFile(t, root, ".claude/rules/pr-discipline.md", "# PR discipline\n\nOne PR per change.\n")
+	writeFile(t, home, ".claude/CLAUDE.md", "# Personal\n\nMy own rule.\n")
+	runGitT(t, root, "add", "-A")
+	runGitT(t, root, "commit", "-qm", "init")
+
+	repo, err := state.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ name, arg, want string }{
+		{"exact repo-relative path", "CLAUDE.md", "The project rule."},
+		{"personal ~/ path", "~/.claude/CLAUDE.md", "My own rule."},
+		{"substring of a scanned layer", "pr-discipline", "One PR per change."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			if code := RunShow(repo, home, tc.arg, &stdout, &stderr); code != 0 {
+				t.Fatalf("RunShow = %d, want 0; stderr = %q", code, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), tc.want) {
+				t.Errorf("output missing the layer body %q:\n%s", tc.want, stdout.String())
+			}
+			if !strings.Contains(stdout.String(), "tokens, estimated") {
+				t.Errorf("output missing the token-estimate header:\n%s", stdout.String())
+			}
+		})
+	}
+}
+
+// An absolute path outside the repo still reads: you must be able to inspect
+// a layer wherever it lives.
+func TestRunShowAbsolutePathOutsideRepo(t *testing.T) {
+	root := newGitRepo(t)
+	repo, err := state.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := writeFile(t, t.TempDir(), "loose.md", "# Loose\n\nNot in the repo.\n")
+
+	var stdout, stderr strings.Builder
+	if code := RunShow(repo, "", outside, &stdout, &stderr); code != 0 {
+		t.Fatalf("RunShow = %d, want 0; stderr = %q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Not in the repo.") {
+		t.Errorf("output missing the file body:\n%s", stdout.String())
+	}
+}
+
+// A body with no trailing newline must not run into the shell prompt.
+func TestRunShowTerminatesUnterminatedBody(t *testing.T) {
+	root := newGitRepo(t)
+	writeFile(t, root, "CLAUDE.md", "# Root\n\nno trailing newline")
+	repo, err := state.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr strings.Builder
+	if code := RunShow(repo, "", "CLAUDE.md", &stdout, &stderr); code != 0 {
+		t.Fatalf("RunShow = %d, want 0; stderr = %q", code, stderr.String())
+	}
+	if !strings.HasSuffix(stdout.String(), "\n") {
+		t.Errorf("output must end with a newline:\n%q", stdout.String())
+	}
+}
+
+func TestRunShowUnknownLayer(t *testing.T) {
+	root := newGitRepo(t)
+	repo, err := state.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr strings.Builder
+	if code := RunShow(repo, "", "nope.md", &stdout, &stderr); code != 2 {
+		t.Fatalf("RunShow = %d, want 2", code)
+	}
+	if !strings.Contains(stderr.String(), "no layer matching") {
+		t.Errorf("stderr must name the miss and point at status:\n%s", stderr.String())
+	}
+	if stdout.String() != "" {
+		t.Errorf("stdout must stay empty on a miss:\n%s", stdout.String())
+	}
+}
+
+// An ambiguous substring lists the candidates instead of reporting "not
+// found" for something that was found twice.
+func TestRunShowAmbiguousSubstringListsCandidates(t *testing.T) {
+	root := newGitRepo(t)
+	writeFile(t, root, ".claude/rules/style-go.md", "# Go style\n\nGofmt everything.\n")
+	writeFile(t, root, ".claude/rules/style-md.md", "# Md style\n\nWrap at 80.\n")
+	repo, err := state.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr strings.Builder
+	if code := RunShow(repo, "", "style-", &stdout, &stderr); code != 2 {
+		t.Fatalf("RunShow = %d, want 2; stderr = %q", code, stderr.String())
+	}
+	for _, want := range []string{"matches 2 layers", "style-go.md", "style-md.md"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("stderr missing %q:\n%s", want, stderr.String())
+		}
+	}
+}
+
+// A directory named like a layer is not readable content: resolution must
+// keep looking rather than handing ReadFile a directory.
+func TestRunShowIgnoresDirectories(t *testing.T) {
+	root := newGitRepo(t)
+	if err := os.MkdirAll(filepath.Join(root, "docs.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := state.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr strings.Builder
+	if code := RunShow(repo, "", "docs.md", &stdout, &stderr); code != 2 {
+		t.Fatalf("RunShow on a directory = %d, want 2; stdout = %q", code, stdout.String())
+	}
+}
+
+// ----------------------------------------------------------------- dirBytes
+
+// dirBytes totals only the markdown directly under dir: a subdirectory, a
+// non-markdown file, and an empty file must not move the count.
+func TestDirBytes(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a.md", "aaaa")
+	writeFile(t, dir, "b.md", "bb")
+	writeFile(t, dir, "notes.txt", "ignored")
+	writeFile(t, dir, "empty.md", "")
+	writeFile(t, dir, "sub/deep.md", "not counted")
+
+	bytes, count := dirBytes(dir)
+	if bytes != 6 || count != 2 {
+		t.Errorf("dirBytes = (%d bytes, %d files), want (6, 2)", bytes, count)
+	}
+}
+
+func TestDirBytesMissingDir(t *testing.T) {
+	bytes, count := dirBytes(filepath.Join(t.TempDir(), "absent"))
+	if bytes != 0 || count != 0 {
+		t.Errorf("dirBytes on a missing dir = (%d, %d), want (0, 0)", bytes, count)
+	}
+}
+
+// ----------------------------------------------------------------- truncate
+
+func TestTruncate(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+		n              int
+	}{
+		{name: "shorter than the cut", in: "short", n: 10, want: "short"},
+		{name: "exactly the cut", in: "exactly10!", n: 10, want: "exactly10!"},
+		{name: "breaks at a nearby space", in: "aaaaaaaaaaaaaaaaa bbbbbbb", n: 20, want: "aaaaaaaaaaaaaaaaa…"},
+		{name: "cuts mid-word when no space is close", in: "alpha bcdefghijklmnop", n: 14, want: "alpha bcdefghi…"},
+		{name: "drops trailing punctuation", in: "alpha beta, gamma delta", n: 12, want: "alpha beta…"},
+		{name: "counts runes not bytes", in: "café café café", n: 9, want: "café café…"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := truncate(tc.in, tc.n); got != tc.want {
+				t.Errorf("truncate(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
+			}
+		})
+	}
+}
