@@ -40,6 +40,10 @@ const (
 	// Second line of the torn-state block: the two ways out.
 	msgHookTornStateFix = "omakase: restore it with  omakase init  — or take the hooks out with  omakase remove."
 
+	// pre-push could not read the ref lines git passed on stdin; acting on a
+	// truncated list would silently mis-scope the gates and the LFS forward.
+	msgHookStdinReadFailed = "omakase: BLOCKING — %s: the ref lines on stdin are unreadable (%v); the push cannot be verified.\n"
+
 	// A session opened on a wiped overlay and heal put files back (#164 C5).
 	msgSessionStartRestored = "omakase: restored %d missing harness file(s) at session start — run `omakase status` to review.\n"
 
@@ -244,6 +248,8 @@ omakase: nothing was changed.
 	msgHookWriteFailed = "omakase: could not write the %s hook: %v\n"
 	// A stock git-lfs stub was displaced by our dispatcher; LFS is still forwarded.
 	msgDisplacedLFSHook = "omakase: displaced the stock git-lfs %s hook — the omakase hook runs 'git lfs %s' itself, so LFS keeps working.\n"
+	// Saving the displaced git-lfs stub failed; remove will not be able to put it back.
+	msgLFSStubBackupFailed = "omakase: WARNING — could not save the displaced git-lfs %s stub (%v); omakase remove will not restore it. Recreate it later with  git lfs install.\n"
 	// The binary the dispatchers exec is missing or not executable — commits would block.
 	msgStableBinaryMissing = "omakase: WARNING — commits will block: the hooks run %s, which is missing or not executable. Re-run  omakase init  with any installed omakase binary to restore it.\n"
 	// An older omakase tried to re-init a repo a newer one set up — refused.
@@ -344,6 +350,8 @@ const (
 const (
 	// The saved git-lfs stub went back after our dispatcher was deleted.
 	msgRemoveRestoredLFSHook = "omakase: restored the git-lfs %s hook the install had displaced.\n"
+	// Putting the saved git-lfs stub back failed after the dispatcher was deleted.
+	msgRemoveLFSRestoreFailed = "omakase: WARNING — could not restore the displaced git-lfs %s hook (%v). Recreate it with  git lfs install.\n"
 	// A hook at our name that another tool wrote — reported, never deleted.
 	msgRemoveForeignHook = "omakase: NOTE — %s is not omakase's dispatcher (another tool wrote it); left in place.\n"
 	// remove in a repo with no evidence of an install.
