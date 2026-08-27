@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Yuncun/omakase-harness/internal/fsx"
 	"github.com/Yuncun/omakase-harness/internal/state"
 )
 
@@ -553,7 +554,7 @@ func TestPersonalListNoHome(t *testing.T) {
 // regression to filepath.Join (which drops the empty element and goes relative)
 // would surface those files and fail here.
 func TestPersonalListUnsetHome(t *testing.T) {
-	if isDir("/.claude") || isDir("/.copilot") {
+	if fsx.IsDir("/.claude") || fsx.IsDir("/.copilot") {
 		t.Skip("machine has a root-level /.claude or /.copilot — the unset-HOME contrast is not testable here")
 	}
 	trap := t.TempDir()

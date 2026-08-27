@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Yuncun/omakase-harness/internal/fsx"
+	"github.com/Yuncun/omakase-harness/internal/gitx"
 	"github.com/Yuncun/omakase-harness/internal/hook"
 	"github.com/Yuncun/omakase-harness/internal/state"
 )
@@ -205,7 +207,7 @@ func TestFreshInit(t *testing.T) {
 		}
 	}
 	// zero committed footprint.
-	if out := gitStdout(repo.Root, "status", "--porcelain"); out != "" {
+	if out := gitx.OutOr(repo.Root, "status", "--porcelain"); out != "" {
 		t.Errorf("git status not clean: %q", out)
 	}
 }
@@ -544,7 +546,7 @@ func TestCutoverRefusalWithoutConfirm(t *testing.T) {
 	if !gitTracked(dir, "AGENTS.md") {
 		t.Error("AGENTS.md untracked after a refusal")
 	}
-	if out := gitStdout(dir, "status", "--porcelain"); out != "" {
+	if out := gitx.OutOr(dir, "status", "--porcelain"); out != "" {
 		t.Errorf("refusal left changes: %q", out)
 	}
 }
@@ -569,7 +571,7 @@ func TestCutoverConfirmed(t *testing.T) {
 	if gitTracked(dir, "AGENTS.md") {
 		t.Error("AGENTS.md still tracked after confirmed cut-over")
 	}
-	if out := gitStdout(dir, "status", "--porcelain"); !strings.Contains(out, "D  AGENTS.md") {
+	if out := gitx.OutOr(dir, "status", "--porcelain"); !strings.Contains(out, "D  AGENTS.md") {
 		t.Errorf("no staged deletion: %q", out)
 	}
 	eq(t, "injected copy on disk", readFileT(t, filepath.Join(dir, "AGENTS.md")), "payload agents\n")
@@ -733,7 +735,7 @@ func TestRedundantHooksPathCleared(t *testing.T) {
 	if !strings.Contains(stdout.String(), "omakase: cleared redundant core.hooksPath (it named the repo's own hooks dir; the effective hooks dir is unchanged).\n") {
 		t.Errorf("stdout missing cleared-hooksPath notice:\n%s", stdout.String())
 	}
-	if v := gitOutTrim(dir, "config", "--get", "core.hooksPath"); v != "" {
+	if v := gitx.OutOr(dir, "config", "--get", "core.hooksPath"); v != "" {
 		t.Errorf("core.hooksPath still set: %q", v)
 	}
 }
@@ -1038,7 +1040,7 @@ func TestLedgerRotationFailureContinues(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ".omakase", "gates", "example.sh")); err != nil {
 		t.Errorf("run did not continue past the failed rotation: %v", err)
 	}
-	if out := gitStdout(dir, "status", "--porcelain"); out != "" {
+	if out := gitx.OutOr(dir, "status", "--porcelain"); out != "" {
 		t.Errorf("git status not clean: %q", out)
 	}
 }
@@ -1087,7 +1089,7 @@ func TestMultiFilePlacedTsv(t *testing.T) {
 	if !strings.Contains(excl, wantBlock) {
 		t.Errorf("exclude block mismatch:\n got:\n%s\nwant block:\n%s", excl, wantBlock)
 	}
-	if out := gitStdout(dir, "status", "--porcelain"); out != "" {
+	if out := gitx.OutOr(dir, "status", "--porcelain"); out != "" {
 		t.Errorf("git status not clean: %q", out)
 	}
 }
@@ -1121,7 +1123,7 @@ func TestSymlinkPayloadCarried(t *testing.T) {
 	if !strings.Contains(readFileT(t, filepath.Join(repo.OMK, "placed.tsv")), wantRow) {
 		t.Errorf("placed.tsv missing symlink-digest row %q:\n%s", wantRow, readFileT(t, filepath.Join(repo.OMK, "placed.tsv")))
 	}
-	if out := gitStdout(dir, "status", "--porcelain"); out != "" {
+	if out := gitx.OutOr(dir, "status", "--porcelain"); out != "" {
 		t.Errorf("git status not clean (symlink gitignored): %q", out)
 	}
 }
@@ -1155,7 +1157,7 @@ func TestSymlinkDirExcludeNoSlash(t *testing.T) {
 	if strings.Contains(exclude, "/.github/skills/") {
 		t.Errorf("exclude has trailing slash on symlink entry (git will not match it):\n%s", exclude)
 	}
-	if out := gitStdout(dir, "status", "--porcelain", "--untracked-files=all"); out != "" {
+	if out := gitx.OutOr(dir, "status", "--porcelain", "--untracked-files=all"); out != "" {
 		t.Errorf("git status not clean (symlinked dir not excluded): %q", out)
 	}
 }
@@ -1197,7 +1199,7 @@ func TestExcludeIsFileWiseUnderATrackedProjectDir(t *testing.T) {
 
 	// The point of all this: a new project file under docs/ still shows up.
 	writeFile(t, filepath.Join(dir, "docs", "recipes", "brand-new.md"), "written today\n")
-	out := gitStdout(dir, "status", "--porcelain", "--untracked-files=all")
+	out := gitx.OutOr(dir, "status", "--porcelain", "--untracked-files=all")
 	if !strings.Contains(out, "docs/recipes/brand-new.md") {
 		t.Errorf("a new project file under docs/ is invisible to git status; got %q", out)
 	}
@@ -1306,10 +1308,10 @@ func TestBareInitNothingRemembered(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ".omakase")); !os.IsNotExist(err) {
 		t.Error("base machinery placed on a bare init with nothing remembered")
 	}
-	if fileRegular(filepath.Join(repo.OMK, "placed.tsv")) {
+	if fsx.IsRegular(filepath.Join(repo.OMK, "placed.tsv")) {
 		t.Error("placed.tsv written — install state created without an install")
 	}
-	if fileRegular(filepath.Join(repo.CommonDir, "hooks", "pre-commit")) {
+	if fsx.IsRegular(filepath.Join(repo.CommonDir, "hooks", "pre-commit")) {
 		t.Error("hook dispatcher written without an install")
 	}
 }
@@ -1324,7 +1326,7 @@ func TestBareInitInstalledNoRememberedSource(t *testing.T) {
 	if code := RunInit(nil, io.Discard, io.Discard); code != 0 {
 		t.Fatalf("setup install exit = %d, want 0", code)
 	}
-	if !fileRegular(filepath.Join(repo.OMK, "placed.tsv")) {
+	if !fsx.IsRegular(filepath.Join(repo.OMK, "placed.tsv")) {
 		t.Fatal("setup install wrote no placed.tsv")
 	}
 	before := readFileT(t, filepath.Join(repo.OMK, "placed.tsv"))
@@ -1339,7 +1341,7 @@ func TestBareInitInstalledNoRememberedSource(t *testing.T) {
 		"omakase: nothing to refresh — a harness is installed here, but no source is remembered to refresh it from. See what's installed:  omakase status\n")
 	eq(t, "stderr", stderr.String(), "")
 	eq(t, "placed.tsv", readFileT(t, filepath.Join(repo.OMK, "placed.tsv")), before)
-	if !fileRegular(filepath.Join(dir, ".omakase", "gates", "example.sh")) {
+	if !fsx.IsRegular(filepath.Join(dir, ".omakase", "gates", "example.sh")) {
 		t.Error("placed gate vanished on a no-op bare init")
 	}
 }
@@ -1551,7 +1553,7 @@ func TestWtincBlockOmitsPlacedWorktreeinclude(t *testing.T) {
 		"# <<< omakase-harness <<<\n"
 	eq(t, "wtinc", readFileT(t, filepath.Join(dir, ".worktreeinclude")), wantWtinc)
 
-	if out := gitStdout(dir, "status", "--porcelain"); out != "" {
+	if out := gitx.OutOr(dir, "status", "--porcelain"); out != "" {
 		t.Errorf("git status not clean: %q", out)
 	}
 }

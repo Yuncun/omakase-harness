@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/Yuncun/omakase-harness/internal/fsx"
 	"github.com/Yuncun/omakase-harness/internal/hook"
 )
 
@@ -30,7 +31,7 @@ func runWire(stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "omakase: no home directory — cannot find the hosts' settings")
 		return 1
 	}
-	if bin := stableWireBin(home); fileMissing(bin) {
+	if bin := stableWireBin(home); !fsx.Exists(bin) {
 		fmt.Fprintf(stdout, "note: %s does not exist yet — the bar stays dark until an `omakase init` installs the machine-wide binary\n", bin)
 	}
 	if wireHosts(stdout, stderr, home, true) == 0 {
@@ -63,12 +64,12 @@ func wireAtInit(stdout, stderr io.Writer) {
 func wireHosts(stdout, stderr io.Writer, home string, verbose bool) int {
 	cmd := wireCmd(stableWireBin(home))
 	wired := 0
-	if dirExists(filepath.Join(home, ".claude")) {
+	if fsx.IsDir(filepath.Join(home, ".claude")) {
 		wired += wireHost(stdout, stderr, "Claude Code",
 			filepath.Join(home, ".claude", "settings.json"),
 			map[string]any{"type": "command", "command": cmd, "padding": 0, "refreshInterval": 10}, true, verbose)
 	}
-	if dirExists(filepath.Join(home, ".copilot")) {
+	if fsx.IsDir(filepath.Join(home, ".copilot")) {
 		// Copilot's status line is GA (the old STATUS_LINE feature flag is
 		// gone from the 1.0.75 bundle — #164 C4): the block alone is enough.
 		// Refresh is per-response there (no timer), so no refreshInterval.
@@ -231,14 +232,4 @@ func addSessionStartHook(m map[string]any, raw []byte) (bool, error) {
 	})
 	m["hooks"] = hooks
 	return true, nil
-}
-
-func dirExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
-}
-
-func fileMissing(path string) bool {
-	_, err := os.Stat(path)
-	return err != nil
 }

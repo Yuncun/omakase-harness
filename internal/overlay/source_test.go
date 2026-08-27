@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Yuncun/omakase-harness/internal/fsx"
+	"github.com/Yuncun/omakase-harness/internal/gitx"
 )
 
 // The --source integration and unit tests. Path-bearing expectations are
@@ -79,7 +82,7 @@ func commitAll(t *testing.T, dir, msg string) {
 // source's HEAD).
 func shortHead(t *testing.T, dir string) string {
 	t.Helper()
-	out := gitCacheOut(dir, "rev-parse", "--short", "HEAD")
+	out := gitx.OutOr(dir, "rev-parse", "--short", "HEAD")
 	if out == "" {
 		t.Fatalf("could not resolve short HEAD in %s", dir)
 	}
@@ -139,7 +142,7 @@ func TestSourceFlagBasicMerge(t *testing.T) {
 	if !strings.Contains(filepath.Base(cache), "src-") && !strings.HasPrefix(filepath.Base(cache), filepath.Base(src)) {
 		t.Errorf("cache slug %q does not carry the source basename %q", filepath.Base(cache), filepath.Base(src))
 	}
-	if out := gitStdout(dir, "status", "--porcelain"); out != "" {
+	if out := gitx.OutOr(dir, "status", "--porcelain"); out != "" {
 		t.Errorf("git status not clean: %q", out)
 	}
 }
@@ -195,7 +198,7 @@ func assertSourceRefusal(t *testing.T, argvSource, wantErr string) {
 	if _, err := os.Stat(filepath.Join(repo.OMK, "source")); err == nil {
 		t.Error("wrote $OMK/source despite a refusal")
 	}
-	if out := gitStdout(dir, "status", "--porcelain"); out != "" {
+	if out := gitx.OutOr(dir, "status", "--porcelain"); out != "" {
 		t.Errorf("refusal left changes: %q", out)
 	}
 }
@@ -454,7 +457,7 @@ func TestPayloadSymlinkAbsoluteTargetRefused(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, ".claude", "rules", "r.md")); err == nil {
 		t.Error("a payload file was placed despite the refusal (not fail-closed)")
 	}
-	if fileRegular(filepath.Join(repo.OMK, "placed.tsv")) {
+	if fsx.IsRegular(filepath.Join(repo.OMK, "placed.tsv")) {
 		t.Error("a ledger was written despite the refusal")
 	}
 }
@@ -582,7 +585,7 @@ func TestSourceDirAtBaseFilePathRefused(t *testing.T) {
 	if !strings.Contains(stderr.String(), ".omakase/VERSION") {
 		t.Errorf("refusal does not name the colliding path:\n%s", stderr.String())
 	}
-	if fileRegular(filepath.Join(repo.OMK, "placed.tsv")) {
+	if fsx.IsRegular(filepath.Join(repo.OMK, "placed.tsv")) {
 		t.Error("a ledger was written despite the refusal")
 	}
 	_ = dir
@@ -808,7 +811,7 @@ func TestSourceCorruptCacheReclone(t *testing.T) {
 	}
 	eq(t, "recovered content", readFileT(t, filepath.Join(dir, ".omakase", "gates", "g.sh")), "V6\n")
 	// cache healthy again.
-	if !isDir(filepath.Join(cache, ".git")) {
+	if !fsx.IsDir(filepath.Join(cache, ".git")) {
 		t.Error("cache/.git missing after re-clone")
 	}
 }
@@ -838,7 +841,7 @@ func TestFetchSourceReusesCacheWhenRefreshFails(t *testing.T) {
 		t.Fatalf("priming fetch failed: code=%d stderr=%q", code1, e1.String())
 	}
 	cache := sourceCacheDir(src)
-	if !isDir(filepath.Join(cache, ".git")) {
+	if !fsx.IsDir(filepath.Join(cache, ".git")) {
 		t.Fatalf("priming fetch did not leave a cache at %s", cache)
 	}
 
@@ -858,10 +861,10 @@ func TestFetchSourceReusesCacheWhenRefreshFails(t *testing.T) {
 		t.Fatalf("fetchSource with a dead remote must still succeed from the retained cache; code=%d stdout=%q stderr=%q", code2, o2.String(), e2.String())
 	}
 	eq(t, "reused payload dir", payloadDir2, payloadDir1)
-	if !isDir(filepath.Join(cache, ".git")) {
+	if !fsx.IsDir(filepath.Join(cache, ".git")) {
 		t.Error("cache dir was deleted despite being a healthy, usable, retained copy")
 	}
-	if !isDir(filepath.Join(cache, "payload")) {
+	if !fsx.IsDir(filepath.Join(cache, "payload")) {
 		t.Error("cache payload/ was deleted despite being a healthy, usable, retained copy")
 	}
 	eq(t, "retained gate content", readFileT(t, filepath.Join(cache, "payload", ".omakase", "gates", "g.sh")), "ORIGINAL\n")
@@ -943,7 +946,7 @@ func TestMergeFileOverSymlink(t *testing.T) {
 		t.Fatalf("exit = %d; stderr=%q", code, stderr.String())
 	}
 	// link.md is a regular file with the source content (not a symlink).
-	if isSymlink(filepath.Join(dir, "link.md")) {
+	if fsx.IsSymlink(filepath.Join(dir, "link.md")) {
 		t.Error("link.md stayed a symlink — the source regular file did not win")
 	}
 	eq(t, "link.md content", readFileT(t, filepath.Join(dir, "link.md")), "source regular content\n")
@@ -1331,7 +1334,7 @@ func TestSourceSubpathMerge(t *testing.T) {
 
 	eq(t, "delta gate", readFileT(t, filepath.Join(dir, ".omakase", "gates", "src.sh")), "src gate\n")
 	eq(t, "base file", readFileT(t, filepath.Join(dir, ".omakase", "bin", "base.sh")), "base\n")
-	if pathExists(filepath.Join(dir, "decoy.txt")) {
+	if fsx.Exists(filepath.Join(dir, "decoy.txt")) {
 		t.Error("root-level decoy payload was placed; subpath validation leaked to the clone root")
 	}
 	eq(t, "OMK/source", readFileT(t, filepath.Join(repo.OMK, "source")), canonical+"\n")
@@ -1359,7 +1362,7 @@ func TestSourceSubpathMissingDir(t *testing.T) {
 		t.Fatalf("exit = %d, want 1; stderr=%q", code, stderr.String())
 	}
 	eq(t, "stderr", stderr.String(), "omakase: source '"+src+"' has no directory 'no/such/dir' — nothing to adopt\n")
-	if pathExists(filepath.Join(dir, "x.txt")) {
+	if fsx.Exists(filepath.Join(dir, "x.txt")) {
 		t.Error("payload placed despite the missing subpath")
 	}
 }

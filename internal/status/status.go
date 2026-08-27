@@ -118,12 +118,7 @@ func Run(argv []string, stdout, stderr io.Writer) int {
 		icon = "🥡"
 	}
 
-	wd, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintln(stderr, "omakase: not inside a git repo")
-		return 1
-	}
-	repo, err := state.Discover(wd)
+	repo, err := state.DiscoverCwd()
 	if err != nil {
 		fmt.Fprintln(stderr, "omakase: not inside a git repo")
 		return 1
@@ -180,12 +175,7 @@ func Run(argv []string, stdout, stderr io.Writer) int {
 
 // runShowLayer resolves and prints one layer in full (`omakase status --show`).
 func runShowLayer(arg string, stdout, stderr io.Writer) int {
-	wd, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintln(stderr, "omakase: not inside a git repo")
-		return 1
-	}
-	repo, err := state.Discover(wd)
+	repo, err := state.DiscoverCwd()
 	if err != nil {
 		fmt.Fprintln(stderr, "omakase: not inside a git repo")
 		return 1

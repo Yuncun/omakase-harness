@@ -10,12 +10,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/Yuncun/omakase-harness/internal/gitx"
 )
 
 // maxLineBuf raises the bufio.Scanner token limit past its 64KiB default —
@@ -37,12 +38,12 @@ type Repo struct {
 // error. CommonDir is `git rev-parse --git-common-dir`, made absolute
 // against Root when relative, then cleaned. OMK is CommonDir + "/omakase".
 func Discover(dir string) (*Repo, error) {
-	root, err := runGit(dir, "rev-parse", "--show-toplevel")
+	root, err := gitx.Out(dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, err
 	}
 
-	common, err := runGit(root, "rev-parse", "--git-common-dir")
+	common, err := gitx.Out(root, "rev-parse", "--git-common-dir")
 	if err != nil {
 		return nil, err
 	}
@@ -58,6 +59,17 @@ func Discover(dir string) (*Repo, error) {
 	}, nil
 }
 
+// DiscoverCwd discovers the repository containing the current directory. The
+// two failures are indistinguishable to the user — both mean "not inside a
+// git repo" — which is why callers print one sentence.
+func DiscoverCwd() (*Repo, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	return Discover(wd)
+}
+
 // WorktreeRoots returns the root directory of every worktree attached to
 // the repository whose root is root — the main checkout first, then each
 // linked worktree, in `git worktree list --porcelain` order. A bare entry
@@ -69,13 +81,13 @@ func WorktreeRoots(root string) []string {
 	// -z: attribute lines are NUL-terminated, so a path containing a newline
 	// (printed verbatim, unquoted in porcelain output) stays one record
 	// instead of truncating to a prefix that may name an unrelated directory.
-	out, err := runGit(root, "worktree", "list", "--porcelain", "-z")
+	out, err := gitx.Out(root, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return []string{root}
 	}
 	var roots []string
 	cur := ""
-	for _, line := range strings.Split(out, "\x00") {
+	for _, line := range gitx.SplitNUL(out) {
 		switch {
 		case strings.HasPrefix(line, "worktree "):
 			// Each block opens with its "worktree " line, so the previous
@@ -95,16 +107,6 @@ func WorktreeRoots(root string) []string {
 		return []string{root}
 	}
 	return roots
-}
-
-func runGit(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimRight(string(out), "\n"), nil
 }
 
 // PlacedRow is one row of $OMK/placed.tsv: path and sha256. Everything else
@@ -201,18 +203,12 @@ func DisabledFiles(dir string) map[string]bool {
 // raw. Any error — root isn't a git repo, git isn't on PATH — yields an
 // empty result.
 func TrackedUnder(root string, globs []string) []string {
-	args := append([]string{"-C", root, "ls-files", "-z", "--"}, globs...)
-	out, err := exec.Command("git", args...).Output()
+	args := append([]string{"ls-files", "-z", "--"}, globs...)
+	out, err := gitx.Out(root, args...)
 	if err != nil {
 		return nil
 	}
-	var rels []string
-	for _, rel := range strings.Split(string(out), "\x00") {
-		if rel != "" {
-			rels = append(rels, rel)
-		}
-	}
-	return rels
+	return gitx.SplitNUL(out)
 }
 
 // SkipWorktreeUnder is the set of tracked paths matching globs that carry
@@ -223,13 +219,13 @@ func TrackedUnder(root string, globs []string) []string {
 // a much weaker promise git feels free to break, so they do not count), and
 // -z keeps names raw for the same reason as TrackedUnder.
 func SkipWorktreeUnder(root string, globs []string) map[string]bool {
-	args := append([]string{"-C", root, "ls-files", "-z", "-v", "--"}, globs...)
-	out, err := exec.Command("git", args...).Output()
+	args := append([]string{"ls-files", "-z", "-v", "--"}, globs...)
+	out, err := gitx.Out(root, args...)
 	if err != nil {
 		return nil
 	}
 	set := map[string]bool{}
-	for _, entry := range strings.Split(string(out), "\x00") {
+	for _, entry := range gitx.SplitNUL(out) {
 		if strings.HasPrefix(entry, "S ") {
 			set[entry[2:]] = true
 		}
@@ -358,8 +354,7 @@ func IsDrifted(root, rel, ledgerHash, enabled string) bool {
 		}
 	}
 
-	cmd := exec.Command("git", "-C", root, "ls-files", "--error-unmatch", "--", rel)
-	if err := cmd.Run(); err == nil {
+	if gitx.Tracked(root, rel) {
 		return false // tracked: upstream owns it
 	}
 

@@ -9,13 +9,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/Yuncun/omakase-harness/internal/ctxlayers"
+	"github.com/Yuncun/omakase-harness/internal/fsx"
+	"github.com/Yuncun/omakase-harness/internal/gitx"
 	"github.com/Yuncun/omakase-harness/internal/harness"
 	"github.com/Yuncun/omakase-harness/internal/state"
 )
@@ -67,11 +68,11 @@ func PersonalList(home string) [][2]string {
 	var rows [][2]string
 
 	ch := home + "/.claude"
-	if isDir(ch) {
-		if exists(filepath.Join(ch, "CLAUDE.md")) {
+	if fsx.IsDir(ch) {
+		if fsx.Exists(filepath.Join(ch, "CLAUDE.md")) {
 			rows = append(rows, [2]string{"~/.claude/CLAUDE.md", harness.KindOf("CLAUDE.md")})
 		}
-		if exists(filepath.Join(ch, "settings.json")) {
+		if fsx.Exists(filepath.Join(ch, "settings.json")) {
 			rows = append(rows, [2]string{"~/.claude/settings.json", harness.KindOf(".claude/settings.json")})
 		}
 		for _, b := range globMDFiles(filepath.Join(ch, "rules")) {
@@ -89,11 +90,11 @@ func PersonalList(home string) [][2]string {
 	}
 
 	co := home + "/.copilot" // concat, not Join — see PersonalList
-	if isDir(co) {
-		if exists(filepath.Join(co, "copilot-instructions.md")) {
+	if fsx.IsDir(co) {
+		if fsx.Exists(filepath.Join(co, "copilot-instructions.md")) {
 			rows = append(rows, [2]string{"~/.copilot/copilot-instructions.md", harness.KindOf(".github/copilot-instructions.md")})
 		}
-		if exists(filepath.Join(co, "settings.json")) {
+		if fsx.Exists(filepath.Join(co, "settings.json")) {
 			rows = append(rows, [2]string{"~/.copilot/settings.json", harness.KindOf(".claude/settings.json")})
 		}
 		for _, b := range globSkillDirs(filepath.Join(co, "skills")) {
@@ -102,7 +103,7 @@ func PersonalList(home string) [][2]string {
 	}
 
 	ag := home + "/.agents" // concat, not Join — see PersonalList
-	if isDir(ag) {
+	if fsx.IsDir(ag) {
 		for _, b := range globSkillDirs(filepath.Join(ag, "skills")) {
 			rows = append(rows, [2]string{"~/.agents/skills/" + b + "/", harness.KindOf(".agents/skills/" + b + "/")})
 		}
@@ -128,7 +129,7 @@ func globMDFiles(dir string) []string {
 		if !strings.HasSuffix(e.Name(), ".md") {
 			continue
 		}
-		if !exists(filepath.Join(dir, e.Name())) {
+		if !fsx.Exists(filepath.Join(dir, e.Name())) {
 			continue
 		}
 		names = append(names, e.Name())
@@ -152,8 +153,7 @@ func globDirs(dir string) []string {
 		if strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		info, err := os.Stat(filepath.Join(dir, e.Name()))
-		if err != nil || !info.IsDir() {
+		if !fsx.IsDir(filepath.Join(dir, e.Name())) {
 			continue
 		}
 		names = append(names, e.Name())
@@ -170,27 +170,12 @@ func globDirs(dir string) []string {
 func globSkillDirs(dir string) []string {
 	var names []string
 	for _, b := range globDirs(dir) {
-		if fileRegularAt(filepath.Join(dir, b, ".omakase")) {
+		if fsx.IsRegular(filepath.Join(dir, b, ".omakase")) {
 			continue
 		}
 		names = append(names, b)
 	}
 	return names
-}
-
-func fileRegularAt(p string) bool {
-	info, err := os.Stat(p)
-	return err == nil && info.Mode().IsRegular()
-}
-
-func isDir(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
-}
-
-func exists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 // maxUnmanagedRows caps the rendered "yours, unmanaged" rows; past it the
@@ -209,8 +194,8 @@ const maxUnmanagedRows = 20
 // (whole checkouts, not agent config). Rows are {path, kind} in git's
 // sorted order; any git error yields nil.
 func UnmanagedList(root, placedPath string) [][2]string {
-	args := append([]string{"-C", root, "-c", "core.quotePath=false", "ls-files", "--others", "--"}, harness.CommittedGlobs...)
-	out, err := exec.Command("git", args...).Output()
+	args := append([]string{"-c", "core.quotePath=false", "ls-files", "--others", "--"}, harness.CommittedGlobs...)
+	out, err := gitx.Out(root, args...)
 	if err != nil {
 		return nil
 	}
@@ -219,7 +204,7 @@ func UnmanagedList(root, placedPath string) [][2]string {
 		placed[row.Rel] = true
 	}
 	var rows [][2]string
-	for _, rel := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+	for _, rel := range strings.Split(out, "\n") {
 		if rel == "" || placed[rel] || harness.IsMachinery(rel) || strings.HasPrefix(rel, ".claude/worktrees/") {
 			continue
 		}

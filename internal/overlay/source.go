@@ -29,6 +29,9 @@ import (
 	"strings"
 
 	basepayload "github.com/Yuncun/omakase-harness"
+	"github.com/Yuncun/omakase-harness/internal/fsx"
+	"github.com/Yuncun/omakase-harness/internal/gitx"
+	"github.com/Yuncun/omakase-harness/internal/harness"
 )
 
 // reOwnerRepo is the owner/repo shorthand test: two path segments, each
@@ -78,10 +81,10 @@ func expandSource(source string) (string, string, string) {
 		}
 		subpath = strings.Trim(rest, "/")
 		// The root still takes the shorthand rewrite ("owner/repo//sub").
-		if !pathExists(source) && !isURLish(source) && reOwnerRepo.MatchString(source) {
+		if !fsx.Exists(source) && !isURLish(source) && reOwnerRepo.MatchString(source) {
 			source = "https://github.com/" + source
 		}
-	} else if !pathExists(source) {
+	} else if !fsx.Exists(source) {
 		// Shorthand + #ref only when source is not an existing path.
 		if i := strings.IndexByte(source, '#'); i >= 0 { // the first '#' splits
 			ref = source[i+1:]
@@ -102,7 +105,7 @@ func expandSource(source string) (string, string, string) {
 	// ledgered, or remembered: a relative remembered path breaks bare
 	// re-runs from another cwd. filepath.Abs cleans without resolving
 	// symlinks.
-	if source != "" && isDir(source) {
+	if source != "" && fsx.IsDir(source) {
 		if abs, err := filepath.Abs(source); err == nil {
 			source = abs
 		}
@@ -115,13 +118,6 @@ func expandSource(source string) (string, string, string) {
 // then.
 func isURLish(s string) bool {
 	return strings.Contains(s, "://") || strings.HasPrefix(s, "git@")
-}
-
-// pathExists reports whether p exists, following symlinks; a dangling
-// symlink counts as absent, so the shorthand still applies.
-func pathExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
 }
 
 // sourceResult carries what a --source install contributes back to RunInit.
@@ -208,8 +204,8 @@ func runSource(source, sourceRef, sourceSub, basePayload string, stdout, stderr 
 		// the base files under it wholesale (and the walk never descends the
 		// link) — the silent machinery-drop of issue #30b. Refuse; a source
 		// replacing a base *file* is the normal delta-wins case.
-		if isSymlink(filepath.Join(payloadDir, rel)) &&
-			isDir(filepath.Join(merged, rel)) && !isSymlink(filepath.Join(merged, rel)) {
+		if fsx.IsSymlink(filepath.Join(payloadDir, rel)) &&
+			fsx.IsDir(filepath.Join(merged, rel)) && !fsx.IsSymlink(filepath.Join(merged, rel)) {
 			os.RemoveAll(merged)
 			fmt.Fprintf(stderr, msgMergeSymlinkShadowRefused, rel)
 			return sourceResult{}, 1
@@ -262,7 +258,7 @@ func fetchSource(src, subpath, sourceRef string, stdout, stderr io.Writer) (payl
 	// and re-checking out that branch name yields the default content. A tag
 	// pin does survive, since a tag's ref is immutable (see
 	// TestBranchPinNotPreserved vs. TestRememberedSourceRoundTrip).
-	if isDir(filepath.Join(cache, ".git")) {
+	if fsx.IsDir(filepath.Join(cache, ".git")) {
 		if !refreshCache(cache) {
 			// A refresh failure can mean the cache is genuinely corrupt
 			// (discard and reclone) or the fetch merely could not reach the
@@ -272,7 +268,7 @@ func fetchSource(src, subpath, sourceRef string, stdout, stderr io.Writer) (payl
 			// healthy, reusable checkout: HEAD resolves locally and it still
 			// carries a manifest + payload/.
 			if cacheGitHealthy(cache) &&
-				fileRegular(filepath.Join(srcRoot, "payload", "omakase.manifest")) {
+				fsx.IsRegular(filepath.Join(srcRoot, "payload", "omakase.manifest")) {
 				fmt.Fprintf(stderr, msgCacheRefreshFailed, cache)
 			} else {
 				fmt.Fprintf(stderr, msgCacheCorruptRecloning, cache)
@@ -280,7 +276,7 @@ func fetchSource(src, subpath, sourceRef string, stdout, stderr io.Writer) (payl
 			}
 		}
 	}
-	if !isDir(filepath.Join(cache, ".git")) {
+	if !fsx.IsDir(filepath.Join(cache, ".git")) {
 		os.RemoveAll(cache)
 		os.MkdirAll(filepath.Dir(cache), 0o755)
 		// Both -c flags stick in the cache repo's own config, and BOTH are
@@ -304,7 +300,7 @@ func fetchSource(src, subpath, sourceRef string, stdout, stderr io.Writer) (payl
 	// Pin to a requested #ref (branch or tag). Tags are fetched first so a
 	// tag ref resolves; a tag-fetch failure is ignored.
 	if sourceRef != "" {
-		gitCacheQuiet(cache, "fetch", "-q", "--tags", "origin") // failure ignored
+		gitx.Quiet(cache, "fetch", "-q", "--tags", "origin") // failure ignored
 		co := exec.Command("git", "-C", cache, "-c", "advice.detachedHead=false", "checkout", "-q", sourceRef)
 		if err := co.Run(); err != nil {
 			fmt.Fprintf(stderr, msgNoSuchRef, src, sourceRef)
@@ -314,7 +310,7 @@ func fetchSource(src, subpath, sourceRef string, stdout, stderr io.Writer) (payl
 
 	// A subpath must name a real directory inside the clone, fail closed
 	// before any of the manifest checks name it as "the source".
-	if subpath != "" && !isDir(srcRoot) {
+	if subpath != "" && !fsx.IsDir(srcRoot) {
 		fmt.Fprintf(stderr, msgNoSuchSubdir, src, subpath)
 		return "", "", 1
 	}
@@ -324,19 +320,19 @@ func fetchSource(src, subpath, sourceRef string, stdout, stderr io.Writer) (payl
 	// pre-consolidation two-file layout; refuse fail-closed rather than silently
 	// ignore its name:/version:/recommends: (or gate: blocks) where omakase never
 	// reads them.
-	if fileRegular(filepath.Join(srcRoot, "omakase.manifest")) {
+	if fsx.IsRegular(filepath.Join(srcRoot, "omakase.manifest")) {
 		fmt.Fprintf(stderr, msgRootManifestRefused, canonical)
 		return "", "", 1
 	}
 
 	// Fail-closed manifest validation, before anything is placed.
 	payloadDir = filepath.Join(srcRoot, "payload")
-	if !isDir(payloadDir) || !dirNonEmpty(payloadDir) {
+	if !fsx.IsDir(payloadDir) || !dirNonEmpty(payloadDir) {
 		fmt.Fprintf(stderr, msgNoPayloadTree, canonical)
 		return "", "", 1
 	}
 	manifestPath := filepath.Join(payloadDir, "omakase.manifest")
-	if !fileRegular(manifestPath) {
+	if !fsx.IsRegular(manifestPath) {
 		fmt.Fprintf(stderr, msgNoManifest, canonical)
 		return "", "", 1
 	}
@@ -358,7 +354,7 @@ func fetchSource(src, subpath, sourceRef string, stdout, stderr io.Writer) (payl
 	// payload (gates included) is re-placed, so the line names exactly what
 	// was just adopted (issue #38).
 	commitPart := ""
-	if c := gitCacheOut(cache, "rev-parse", "--short", "HEAD"); c != "" {
+	if c := gitx.OutOr(cache, "rev-parse", "--short", "HEAD"); c != "" {
 		commitPart = ", commit " + c
 	}
 	fmt.Fprintf(stdout, msgSourceCached, canonical, name, verPart, commitPart, cache)
@@ -370,28 +366,25 @@ func fetchSource(src, subpath, sourceRef string, stdout, stderr io.Writer) (payl
 // whole chain succeeds; false tells the caller to discard and reclone. All
 // child output is discarded.
 func refreshCache(cache string) bool {
-	if !gitCacheQuiet(cache, "fetch", "-q", "origin") {
+	if !gitx.Quiet(cache, "fetch", "-q", "origin") {
 		return false
 	}
-	gitCacheQuiet(cache, "remote", "set-head", "origin", "-a") // failure ignored
-	def := gitCacheOut(cache, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+	gitx.Quiet(cache, "remote", "set-head", "origin", "-a") // failure ignored
+	def := gitx.OutOr(cache, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
 	if def == "" {
 		return false
 	}
-	return gitCacheQuiet(cache, "reset", "-q", "--hard", def)
+	return gitx.Quiet(cache, "reset", "-q", "--hard", def)
 }
 
 // sourceCacheDir is "${XDG_CACHE_HOME:-$HOME/.cache}/omakase/sources/<slug>",
-// built by string concatenation; the path is printed verbatim in the
-// "cached at" and "stale or corrupt" messages.
+// printed verbatim in the "cached at" and "stale or corrupt" messages.
 func sourceCacheDir(src string) string {
-	root := os.Getenv("XDG_CACHE_HOME")
+	root := harness.CacheDir("sources", sourceSlug(src))
 	if root == "" {
-		// os.UserHomeDir, not $HOME: native Windows leaves HOME unset.
-		home, _ := os.UserHomeDir()
-		root = home + "/.cache"
+		root = filepath.Join(string(filepath.Separator), ".cache", "omakase", "sources", sourceSlug(src))
 	}
-	return root + "/omakase/sources/" + sourceSlug(src)
+	return filepath.ToSlash(root)
 }
 
 // sourceSlug is a filesystem-safe basename (first 50 bytes) plus "-" plus
@@ -508,23 +501,7 @@ func copyTree(src, dst string) error {
 // operation. A mangled ref store fails this; a healthy checkout whose remote
 // has gone unreachable passes it.
 func cacheGitHealthy(cache string) bool {
-	return gitCacheQuiet(cache, "rev-parse", "--verify", "-q", "HEAD")
-}
-
-// gitCacheQuiet runs `git -C cache <args...>` with all child output
-// discarded, returning whether it exited 0.
-func gitCacheQuiet(cache string, args ...string) bool {
-	return exec.Command("git", append([]string{"-C", cache}, args...)...).Run() == nil
-}
-
-// gitCacheOut runs `git -C cache <args...>` and returns its stdout with
-// trailing newlines stripped, "" on any error, with stderr suppressed.
-func gitCacheOut(cache string, args ...string) string {
-	out, err := exec.Command("git", append([]string{"-C", cache}, args...)...).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimRight(string(out), "\n")
+	return gitx.Quiet(cache, "rev-parse", "--verify", "-q", "HEAD")
 }
 
 // ensureBasePayload resolves the base harness payload to an on-disk
@@ -564,18 +541,14 @@ func ensureBasePayload() (string, error) {
 // then renames, so a crash never leaves a half tree at the final path; a
 // concurrent extraction losing the rename race reuses the winner's dir.
 func extractEmbeddedBase() (string, error) {
-	cache := os.Getenv("XDG_CACHE_HOME")
-	if cache == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("no XDG_CACHE_HOME and no home dir: %w", err)
-		}
-		cache = filepath.Join(home, ".cache")
+	cache, err := harness.CacheHome()
+	if err != nil {
+		return "", fmt.Errorf("no XDG_CACHE_HOME and no home dir: %w", err)
 	}
 
 	sum := sha256.New()
 	var rels []string
-	err := fs.WalkDir(basepayload.FS, "payload", func(path string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(basepayload.FS, "payload", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}

@@ -14,7 +14,6 @@ package probe
 import (
 	"bufio"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -22,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Yuncun/omakase-harness/internal/gate"
+	"github.com/Yuncun/omakase-harness/internal/gitx"
 	"github.com/Yuncun/omakase-harness/internal/hook"
 	"github.com/Yuncun/omakase-harness/internal/state"
 )
@@ -217,10 +217,10 @@ func nowEpoch() int64 {
 // when git cannot answer. symbolic-ref (not rev-parse --abbrev-ref) so an
 // unborn branch — a fresh repo before its first commit — still names itself.
 func branch(root string) string {
-	if out, err := gitOut(root, "symbolic-ref", "--short", "-q", "HEAD"); err == nil && out != "" {
+	if out, err := gitx.Out(root, "symbolic-ref", "--short", "-q", "HEAD"); err == nil && out != "" {
 		return out
 	}
-	sha, err := gitOut(root, "rev-parse", "--short", "HEAD")
+	sha, err := gitx.Out(root, "rev-parse", "--short", "HEAD")
 	if err != nil {
 		return ""
 	}
@@ -237,7 +237,7 @@ func branch(root string) string {
 // lesson). Missing or foreign hooks are an affirmative Problem with the
 // cause pinned; a git failure or an unreadable hook file is Unknown.
 func hooksInstalled(root string) (Tri, HookIssue) {
-	dir, err := gitOut(root, "rev-parse", "--git-path", "hooks")
+	dir, err := gitx.Out(root, "rev-parse", "--git-path", "hooks")
 	if err != nil {
 		return Unknown, HookIssueNone
 	}
@@ -315,7 +315,7 @@ func files(root, omk string) (present, hashes Tri) {
 		}
 		// Only a hash mismatch pays for a git spawn: tracked paths are the
 		// upstream's business, everything else is drift.
-		if err := exec.Command("git", "-C", root, "ls-files", "--error-unmatch", "--", r.Rel).Run(); err == nil {
+		if gitx.Tracked(root, r.Rel) {
 			continue
 		}
 		drifted++
@@ -418,14 +418,4 @@ func lastRun(ledger string) *RunSummary {
 		}
 	}
 	return sum
-}
-
-func gitOut(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimRight(string(out), "\n"), nil
 }

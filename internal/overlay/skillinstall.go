@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	basepayload "github.com/Yuncun/omakase-harness"
+	"github.com/Yuncun/omakase-harness/internal/fsx"
 )
 
 // skillMarkerName identifies a skill directory as omakase-owned: only
@@ -46,7 +47,7 @@ func InstallUserSkills(version string, stdout, stderr io.Writer) {
 	}
 	var freshHosts []string
 	for host, label := range map[string]string{".claude": "Claude Code", ".copilot": "Copilot CLI"} {
-		if !isDir(filepath.Join(home, host)) {
+		if !fsx.IsDir(filepath.Join(home, host)) {
 			continue
 		}
 		if installSkillsInto(filepath.Join(home, host, "skills"), version, stderr) > 0 {
@@ -73,7 +74,7 @@ func installSkillsInto(root, version string, stderr io.Writer) int {
 			continue
 		}
 		dest := filepath.Join(root, e.Name())
-		hadMarker := fileRegular(filepath.Join(dest, skillMarkerName))
+		hadMarker := fsx.IsRegular(filepath.Join(dest, skillMarkerName))
 		if !hadMarker && !skillDestClaimable(dest) {
 			fmt.Fprintf(stderr, msgSkillDirForeign, dest)
 			continue

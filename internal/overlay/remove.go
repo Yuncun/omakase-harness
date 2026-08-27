@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Yuncun/omakase-harness/internal/fsx"
 	"github.com/Yuncun/omakase-harness/internal/hook"
 	"github.com/Yuncun/omakase-harness/internal/state"
 	"github.com/Yuncun/omakase-harness/internal/textblock"
@@ -41,12 +42,7 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 	payload = strings.TrimSuffix(payload, "/")
 
 	// ---- repo discovery ----
-	wd, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintln(stderr, msgNotAGitRepo)
-		return 1
-	}
-	repo, err := state.Discover(wd)
+	repo, err := state.DiscoverCwd()
 	if err != nil {
 		fmt.Fprintln(stderr, msgNotAGitRepo)
 		return 1
@@ -70,7 +66,7 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 	// and are left untouched.
 	umask := currentUmask()
 	for _, hf := range sortedHookFiles(hooksDir) {
-		if !fileRegular(hf) {
+		if !fsx.IsRegular(hf) {
 			continue
 		}
 		changed := false
@@ -140,7 +136,7 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 	// in file order.
 	var rels []string
 	ledger := filepath.Join(omk, "placed.tsv")
-	if fileRegular(ledger) {
+	if fsx.IsRegular(ledger) {
 		for _, row := range state.ReadPlaced(ledger) {
 			rels = append(rels, row.Rel)
 		}
@@ -180,7 +176,7 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 	// own checkout. An unreachable worktree gets a warning and is skipped;
 	// the shared-state teardown below still covers it.
 	for _, wtRoot := range state.WorktreeRoots(root) {
-		if !isDir(wtRoot) {
+		if !fsx.IsDir(wtRoot) {
 			fmt.Fprintf(stderr, msgRemoveWorktreeSkipped, wtRoot)
 			continue
 		}
@@ -201,7 +197,7 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 		// untracked — a no-op content-wise if the markers are absent, but
 		// still rewritten.
 		wtinc := filepath.Join(wtRoot, ".worktreeinclude")
-		if fileRegular(wtinc) && !wtTracked(".worktreeinclude") {
+		if fsx.IsRegular(wtinc) && !wtTracked(".worktreeinclude") {
 			content, _ := os.ReadFile(wtinc)
 			out := textblock.Strip(content, begin, end)
 			if werr := rewriteFile(wtinc, out); werr != nil {
@@ -223,7 +219,7 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 	// ---- exclude strip ----
 	// Unlike wtinc, the exclude file is never deleted even if stripping
 	// leaves it empty.
-	if fileRegular(exclude) {
+	if fsx.IsRegular(exclude) {
 		content, _ := os.ReadFile(exclude)
 		out := textblock.Strip(content, begin, end)
 		if werr := rewriteFile(exclude, out); werr != nil {

@@ -24,12 +24,7 @@ import (
 // discoverRepo is the shared cwd->repo resolution of the scriptable consent
 // flags; a failure prints the one-liner and returns nil.
 func discoverRepo(stderr io.Writer) *state.Repo {
-	wd, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintln(stderr, "omakase: not inside a git repo")
-		return nil
-	}
-	repo, err := state.Discover(wd)
+	repo, err := state.DiscoverCwd()
 	if err != nil {
 		fmt.Fprintln(stderr, "omakase: not inside a git repo")
 		return nil
