@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -372,6 +373,22 @@ func TestDeletePlacedMissingFileIsNotAnError(t *testing.T) {
 	isTracked := func(string) bool { return false }
 	if err := DeletePlaced(dir, "never-existed.md", isTracked); err != nil {
 		t.Errorf("DeletePlaced(missing): want nil (rm -f semantics), got %v", err)
+	}
+}
+
+func TestDeletePlacedRefusesUnsafePath(t *testing.T) {
+	dir := t.TempDir()
+	called := false
+	rel := "../outside.txt"
+	err := DeletePlaced(dir, rel, func(string) bool {
+		called = true
+		return false
+	})
+	if err == nil || !strings.Contains(err.Error(), rel) {
+		t.Fatalf("DeletePlaced(%q): want refusal naming path, got %v", rel, err)
+	}
+	if called {
+		t.Error("tracked check ran before unsafe path refusal")
 	}
 }
 

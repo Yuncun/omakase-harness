@@ -128,7 +128,7 @@ func Parse(content []byte) ([]Gate, []Advisory, error) {
 			if key == "run" {
 				a.Run = val
 			} else {
-				a.Purpose = val
+				a.Purpose = stripControls(val)
 			}
 			continue
 		}
@@ -144,9 +144,11 @@ func Parse(content []byte) ([]Gate, []Advisory, error) {
 		case "run":
 			gates[cur].Run = val
 		case "glob":
-			gates[cur].Glob = strings.Fields(val)
+			for _, pattern := range strings.Fields(val) {
+				gates[cur].Glob = append(gates[cur].Glob, stripControls(pattern))
+			}
 		case "purpose":
-			gates[cur].Purpose = val
+			gates[cur].Purpose = stripControls(val)
 		case "cacheable":
 			switch val {
 			case "true":
@@ -176,6 +178,15 @@ func Parse(content []byte) ([]Gate, []Advisory, error) {
 		}
 	}
 	return gates, advisories, nil
+}
+
+func stripControls(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // splitKV splits a "key: value" line into its key and value. The key is

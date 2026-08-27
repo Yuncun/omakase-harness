@@ -187,6 +187,33 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseStripsControlsFromPurposeAndGlob(t *testing.T) {
+	manifest := "gate: g\n" +
+		"  hook: pre-push\n" +
+		"  run: printf '\\x1b[31m'\n" +
+		"  purpose: check\x1b[31m output\x07\n" +
+		"  glob: src/\x1b[31m*.go\x7f docs/\x01*\n" +
+		"advisory: a\n" +
+		"  run: true\n" +
+		"  purpose: warn\x1b[1m now\x07\n"
+	gates, advisories, err := Parse([]byte(manifest))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if gates[0].Run != "printf '\\x1b[31m'" {
+		t.Errorf("run = %q, want controls untouched", gates[0].Run)
+	}
+	if gates[0].Purpose != "check[31m output" {
+		t.Errorf("gate purpose = %q, want controls stripped", gates[0].Purpose)
+	}
+	if !reflect.DeepEqual(gates[0].Glob, []string{"src/[31m*.go", "docs/*"}) {
+		t.Errorf("gate glob = %#v, want controls stripped", gates[0].Glob)
+	}
+	if advisories[0].Purpose != "warn[1m now" {
+		t.Errorf("advisory purpose = %q, want controls stripped", advisories[0].Purpose)
+	}
+}
+
 func TestValidateRunnable(t *testing.T) {
 	payload := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(payload, ".omakase", "gates"), 0o755); err != nil {

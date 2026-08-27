@@ -664,6 +664,15 @@ func TestSourceRefNotFound(t *testing.T) {
 	}
 }
 
+func TestSourceInvalidRefRefused(t *testing.T) {
+	src := newSourceRepo(t)
+	assertSourceRefusal(t, src+"#-bad", msgSourceRefInvalid)
+}
+
+func TestSourceRemoteHelperRefused(t *testing.T) {
+	assertSourceRefusal(t, "ext::sh -c id", msgSourceRemoteHelperRefused)
+}
+
 // ---------------------------------------------------------------- round-trip
 
 // TestRememberedSourceRoundTrip: the init-twice contract. Init 1 pins a tag and

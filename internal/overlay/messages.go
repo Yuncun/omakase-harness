@@ -127,6 +127,10 @@ const (
 	msgSourceMissingRepoPart = "omakase: source '//%s' is missing the repo part before the '//' subpath marker\n"
 	// A subpath that is absolute or climbs out of the source repo with "..".
 	msgSourceSubpathEscapes = "omakase: source subpath '%s' must stay inside the source repo (relative, no '..')\n"
+	// The #ref pin contains an option-like, traversal, or otherwise invalid ref.
+	msgSourceRefInvalid = "omakase: --source ref is invalid — use a branch or tag name without '..'\n"
+	// Git remote-helper transports can execute commands during clone.
+	msgSourceRemoteHelperRefused = "omakase: --source remote-helper transports are not allowed\n"
 
 	// Switching the harness from a linked worktree — refused; hooks/ignores/
 	// source are shared by every checkout.

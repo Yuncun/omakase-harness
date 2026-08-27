@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Yuncun/omakase-harness/internal/harness"
+	"github.com/Yuncun/omakase-harness/internal/state"
 )
 
 // CopyEntry copies one payload entry to dst. A symlink source is recreated
@@ -296,6 +297,9 @@ func rewriteFile(path string, content []byte) error {
 // or still non-empty. A tracked path is skipped silently: git, not omakase,
 // owns it.
 func DeletePlaced(root, rel string, isTracked func(string) bool) error {
+	if !state.SafeRel(rel) {
+		return fmt.Errorf("overlay: DeletePlaced: refusing unsafe path %q", rel)
+	}
 	if isTracked(rel) {
 		return nil
 	}
