@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Out runs git with dir as its working directory, replacing the `git -C root`
-// spelling with the equivalent command Dir and trimming trailing newlines.
+// Out runs git with dir as its working directory, equivalent to `git -C dir`;
+// callers therefore pass command args without -C. Trailing newlines are trimmed.
 func Out(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir

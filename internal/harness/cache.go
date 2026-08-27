@@ -1,6 +1,8 @@
+// Machine cache paths live here so commands and hooks share one resolution model.
 package harness
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 )
@@ -17,7 +19,7 @@ func CacheHome() (string, error) {
 		return "", err
 	}
 	if home == "" {
-		return "", os.ErrNotExist
+		return "", errors.New("no home directory")
 	}
 	return filepath.Join(home, ".cache"), nil
 }

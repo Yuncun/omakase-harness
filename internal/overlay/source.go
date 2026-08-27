@@ -378,13 +378,15 @@ func refreshCache(cache string) bool {
 }
 
 // sourceCacheDir is "${XDG_CACHE_HOME:-$HOME/.cache}/omakase/sources/<slug>",
-// printed verbatim in the "cached at" and "stale or corrupt" messages.
+// printed verbatim in the "cached at" and "stale or corrupt" messages. The
+// fallback keeps that value printable when neither home nor XDG resolves.
 func sourceCacheDir(src string) string {
-	root := harness.CacheDir("sources", sourceSlug(src))
-	if root == "" {
-		root = filepath.Join(string(filepath.Separator), ".cache", "omakase", "sources", sourceSlug(src))
+	slug := sourceSlug(src)
+	dir := harness.CacheDir("sources", slug)
+	if dir == "" {
+		dir = filepath.Join("/", ".cache", "omakase", "sources", slug)
 	}
-	return filepath.ToSlash(root)
+	return filepath.ToSlash(dir)
 }
 
 // sourceSlug is a filesystem-safe basename (first 50 bytes) plus "-" plus
