@@ -146,3 +146,27 @@ func TestCommittedGlobs(t *testing.T) {
 		}
 	}
 }
+
+// TestIsMachinery pins the machinery set: machinery is never a consent item,
+// so a path wrongly classified here becomes toggleable (or a real consent
+// item silently disappears from the menus).
+func TestIsMachinery(t *testing.T) {
+	for _, rel := range []string{
+		".omakase/gates/lint.sh", ".omakase/payload-snapshot/omakase.manifest",
+		"omakase.manifest", "lefthook.yml", "lefthook-local.yml", ".worktreeinclude",
+		".lefthook/pre-commit/lint.sh", ".husky/pre-commit", ".githooks/pre-push",
+	} {
+		if !IsMachinery(rel) {
+			t.Errorf("IsMachinery(%q) = false, want true", rel)
+		}
+	}
+	for _, rel := range []string{
+		"", "AGENTS.md", "CLAUDE.md", ".claude/rules/style.md",
+		".claude/skills/foo/SKILL.md", ".github/instructions/x.instructions.md",
+		".omakase", "omakase.manifest.bak", "docs/lefthook.yml",
+	} {
+		if IsMachinery(rel) {
+			t.Errorf("IsMachinery(%q) = true, want false", rel)
+		}
+	}
+}

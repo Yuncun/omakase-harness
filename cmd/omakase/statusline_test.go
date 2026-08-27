@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -139,5 +142,94 @@ func TestStatuslineVerbCopilotStdinShape(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), filepath.Base(repo)) {
 		t.Fatalf("segment = %q", out.String())
+	}
+}
+
+// A human running `omakase statusline` by hand must never sit waiting for
+// EOF: a terminal (character-device) stdin is not read at all.
+func TestReadHostJSONSkipsCharacterDeviceStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no /dev/null character device")
+	}
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if got := readHostJSON(f); got != nil {
+		t.Errorf("readHostJSON(terminal-ish stdin) = %v, want nil", got)
+	}
+}
+
+// Whatever stdin does, the segment degrades to the process cwd instead of
+// failing the host's bar.
+func TestReadHostJSONDegradesToNil(t *testing.T) {
+	cases := []struct {
+		name string
+		in   io.Reader
+	}{
+		{"read error", errReader{}},
+		{"not JSON", strings.NewReader("not json at all")},
+		{"JSON but not an object", strings.NewReader(`["cwd"]`)},
+		{"empty", strings.NewReader("")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := readHostJSON(tc.in); got != nil {
+				t.Errorf("readHostJSON = %v, want nil", got)
+			}
+		})
+	}
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, errors.New("stdin exploded") }
+
+// An oversized payload is capped rather than read whole; the cap must not
+// turn a well-formed prefix into a usable-looking object.
+func TestReadHostJSONCapsHugeStdin(t *testing.T) {
+	huge := `{"cwd":"/tmp","pad":"` + strings.Repeat("x", 2<<20) + `"}`
+	if got := readHostJSON(strings.NewReader(huge)); got != nil {
+		t.Errorf("readHostJSON on a truncated payload = %v, want nil", got)
+	}
+}
+
+func TestCwdFromHostJSON(t *testing.T) {
+	cases := []struct {
+		name string
+		m    map[string]any
+		want string
+	}{
+		{"nil", nil, ""},
+		{"workspace current_dir wins", map[string]any{
+			"workspace": map[string]any{"current_dir": "/a", "project_dir": "/b"}, "cwd": "/c"}, "/a"},
+		{"workspace project_dir fallback", map[string]any{
+			"workspace": map[string]any{"project_dir": "/b"}, "cwd": "/c"}, "/b"},
+		{"top-level cwd", map[string]any{"cwd": "/c"}, "/c"},
+		{"empty strings are absent", map[string]any{
+			"workspace": map[string]any{"current_dir": ""}, "cwd": ""}, ""},
+		{"wrong types are absent", map[string]any{"workspace": 7, "cwd": 7}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cwdFromHostJSON(tc.m); got != tc.want {
+				t.Errorf("cwdFromHostJSON = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The hook-time scripts scrub the same vars: a repo-pinning git env leaked
+// by the hosting session would make every git call judge the wrong repo.
+func TestScrubGitEnvDropsRepoPinningVars(t *testing.T) {
+	for _, v := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"} {
+		t.Setenv(v, "/elsewhere")
+	}
+	scrubGitEnv()
+	for _, v := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"} {
+		if _, ok := os.LookupEnv(v); ok {
+			t.Errorf("%s survived scrubGitEnv", v)
+		}
 	}
 }
