@@ -180,6 +180,9 @@ func Parse(content []byte) ([]Gate, []Advisory, error) {
 	return gates, advisories, nil
 }
 
+// stripControls removes C0 controls and DEL from attacker-influenced manifest
+// text echoed in terminal fields such as purposes and globs. run: values are
+// intentionally left untouched because they are executed verbatim.
 func stripControls(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {

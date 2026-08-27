@@ -40,8 +40,12 @@ var reOwnerRepo = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-
 // (`owner/repo/sub/dir`, GitHub Actions' `uses:` shape).
 var reOwnerRepoSub = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)/(.+)$`)
 
+// reSourceRef bounds a `#ref` pin to branch and tag shapes, so a pin can never
+// reach git as an option or a path.
 var reSourceRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/+-]*$`)
 
+// reRemoteHelperSource matches a `transport::` prefix. Remote helpers such as
+// `ext::` run a command during clone, so such a source is refused.
 var reRemoteHelperSource = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*::`)
 
 // basePayloadOverride is a test seam for the binary-relative base payload.

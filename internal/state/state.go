@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -140,8 +139,12 @@ func SafeRel(rel string) bool {
 			return false
 		}
 	}
-	clean := path.Clean(slash)
-	return clean != "." && clean != ".."
+	for _, segment := range strings.Split(slash, "/") {
+		if segment != "" && segment != "." {
+			return true
+		}
+	}
+	return false
 }
 
 // DisabledFilesName is the sidecar beside placed.tsv listing the placed
