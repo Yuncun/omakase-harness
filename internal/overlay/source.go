@@ -188,6 +188,7 @@ func runSource(source, sourceRef, sourceSub, basePayload string, stdout, stderr 
 	rels, err := walkPayload(payloadDir)
 	if err != nil {
 		os.RemoveAll(merged)
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return sourceResult{}, 1
 	}
 	overlayOne := func(rel string) error {
@@ -340,7 +341,11 @@ func fetchSource(src, subpath, sourceRef string, stdout, stderr io.Writer) (payl
 		fmt.Fprintf(stderr, msgNoManifest, canonical)
 		return "", "", 1
 	}
-	manifest, _ := os.ReadFile(manifestPath)
+	manifest, rerr := os.ReadFile(manifestPath)
+	if rerr != nil {
+		fmt.Fprintf(stderr, msgManifestReadFailed, manifestPath, rerr)
+		return "", "", 1
+	}
 	name := manifestField(manifest, "name")
 	if name == "" {
 		fmt.Fprintf(stderr, msgManifestNoName, canonical)

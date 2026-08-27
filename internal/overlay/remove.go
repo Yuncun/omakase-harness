@@ -94,6 +94,7 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 			// rewriteFile replaces the inode, dropping any exec bits; the
 			// chmod below re-adds them.
 			if werr := rewriteFile(hf, out); werr != nil {
+				fmt.Fprintf(stderr, msgPrefixedErr, werr)
 				return 1
 			}
 			changed = true
@@ -118,14 +119,17 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 		}
 		if hook.Matches(hf, name) {
 			if err := removeF(hf); err != nil {
+				fmt.Fprintf(stderr, msgPrefixedErr, err)
 				return 1
 			}
 			// init saved the stock git-lfs stub this dispatcher displaced;
 			// put it back byte-perfect, so init-then-remove never leaves
 			// git-lfs half-installed.
 			if saved, rerr := os.ReadFile(filepath.Join(omk, "displaced-hooks", name)); rerr == nil {
-				if os.WriteFile(hf, saved, 0o755) == nil {
+				if werr := os.WriteFile(hf, saved, 0o755); werr == nil {
 					fmt.Fprintf(stdout, msgRemoveRestoredLFSHook, name)
+				} else {
+					fmt.Fprintf(stderr, msgRemoveLFSRestoreFailed, name, werr)
 				}
 			}
 			continue
@@ -152,8 +156,16 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 		// merely sharing a payload filename. A missing or unreadable payload
 		// enumerates nothing — reachable in production since v0.18.0, when a
 		// fetched/PATH binary runs without the shim-exported
-		// OMAKASE_BASE_PAYLOAD and has no bundled payload/ sibling.
-		rels, _ = walkPayload(payload)
+		// OMAKASE_BASE_PAYLOAD and has no bundled payload/ sibling. Any
+		// other walk failure aborts before anything is deleted: a partial
+		// enumeration would tear down $OMK while leaving placed files
+		// behind, with no ledger left to find them by.
+		var werr error
+		rels, werr = walkPayload(payload)
+		if werr != nil && !os.IsNotExist(werr) {
+			fmt.Fprintf(stderr, msgPrefixedErr, werr)
+			return 1
+		}
 	} else {
 		fmt.Fprintln(stderr, msgRemoveNothingInstalled)
 		return 0
@@ -192,6 +204,7 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 				continue
 			}
 			if delErr := DeletePlaced(wtRoot, rel, wtTracked); delErr != nil {
+				fmt.Fprintf(stderr, msgPrefixedErr, delErr)
 				return 1
 			}
 		}
@@ -202,13 +215,22 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 		// still rewritten.
 		wtinc := filepath.Join(wtRoot, ".worktreeinclude")
 		if fileRegular(wtinc) && !wtTracked(".worktreeinclude") {
-			content, _ := os.ReadFile(wtinc)
+			// A failed read must skip the strip, not run it on nil: the
+			// rewrite would empty the file and the delete below would then
+			// destroy the user's own entries.
+			content, rerr := os.ReadFile(wtinc)
+			if rerr != nil {
+				fmt.Fprintf(stderr, msgPrefixedErr, rerr)
+				continue
+			}
 			out := textblock.Strip(content, begin, end)
 			if werr := rewriteFile(wtinc, out); werr != nil {
+				fmt.Fprintf(stderr, msgPrefixedErr, werr)
 				return 1
 			}
 			if len(out) == 0 { // empty after the strip: delete it
 				if err := removeF(wtinc); err != nil {
+					fmt.Fprintf(stderr, msgPrefixedErr, err)
 					return 1
 				}
 			}
@@ -217,6 +239,7 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 
 	// ---- tear down the worktree harness snapshot ----
 	if err := os.RemoveAll(omk); err != nil {
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
 
@@ -224,9 +247,16 @@ func RunRemove(argv []string, stdout, stderr io.Writer) int {
 	// Unlike wtinc, the exclude file is never deleted even if stripping
 	// leaves it empty.
 	if fileRegular(exclude) {
-		content, _ := os.ReadFile(exclude)
+		// A failed read must abort, not strip nil: the rewrite would
+		// replace the file with nothing, dropping the user's own entries.
+		content, rerr := os.ReadFile(exclude)
+		if rerr != nil {
+			fmt.Fprintf(stderr, msgPrefixedErr, rerr)
+			return 1
+		}
 		out := textblock.Strip(content, begin, end)
 		if werr := rewriteFile(exclude, out); werr != nil {
+			fmt.Fprintf(stderr, msgPrefixedErr, werr)
 			return 1
 		}
 	}

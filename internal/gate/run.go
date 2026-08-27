@@ -51,7 +51,13 @@ func RunHook(hook, root, omk string, stdin io.Reader, stdout, stderr io.Writer) 
 	// and the check can never see different data.
 	var pushRefs []byte
 	if hook == "pre-push" && stdin != nil {
-		pushRefs, _ = io.ReadAll(stdin)
+		pushRefs, err = io.ReadAll(stdin)
+		if err != nil {
+			// A failed read is a truncated ref list: the scoper and the
+			// checks would silently act on partial data — fail closed.
+			fmt.Fprintf(stderr, "omakase: BLOCKING — %s: the ref lines on stdin are unreadable (%v); the push cannot be verified.\n", hook, err)
+			return 1
+		}
 	}
 
 	disabled := disabledSet(omk)

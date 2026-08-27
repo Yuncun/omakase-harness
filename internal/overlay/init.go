@@ -250,8 +250,8 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	// summary.
 	payloadRels, err := walkPayload(payload)
 	if err != nil {
-		// Reachable only for a payload with an unreadable child; aborts the
-		// run silently.
+		// Reachable only for a payload with an unreadable child.
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
 
@@ -701,9 +701,11 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	prefixes := DerivePrefixes(consented, sharedTopdirs(root, consented), isDirRoot, wtincTracked)
 
 	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
 	if err := touch(exclude); err != nil {
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
 	// Exclude entries are root-anchored with a leading "/": an unanchored
@@ -715,9 +717,17 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	for i, p := range prefixes {
 		anchored[i] = "/" + p
 	}
-	excludeContent, _ := os.ReadFile(exclude)
+	// A failed read must abort, not proceed with nil: the rewrite below
+	// would replace the file with only omakase's block, silently dropping
+	// the user's own exclude entries.
+	excludeContent, rerr := os.ReadFile(exclude)
+	if rerr != nil {
+		fmt.Fprintf(stderr, msgPrefixedErr, rerr)
+		return 1
+	}
 	excludeOut := textblock.AppendBlock(textblock.Strip(excludeContent, begin, end), begin, anchored, end)
 	if err := rewriteFile(exclude, excludeOut); err != nil {
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
 
@@ -730,6 +740,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	if !wtincTracked && len(placed)+len(declinedKept)+len(keptOrder) > 0 {
 		wtinc := filepath.Join(root, ".worktreeinclude")
 		if err := touch(wtinc); err != nil {
+			fmt.Fprintf(stderr, msgPrefixedErr, err)
 			return 1
 		}
 		var wtEntries []string
@@ -739,9 +750,14 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 			}
 			wtEntries = append(wtEntries, p)
 		}
-		wtContent, _ := os.ReadFile(wtinc)
+		wtContent, werr := os.ReadFile(wtinc)
+		if werr != nil {
+			fmt.Fprintf(stderr, msgPrefixedErr, werr)
+			return 1
+		}
 		wtOut := textblock.AppendBlock(textblock.Strip(wtContent, begin, end), begin, wtEntries, end)
 		if err := rewriteFile(wtinc, wtOut); err != nil {
+			fmt.Fprintf(stderr, msgPrefixedErr, err)
 			return 1
 		}
 	}
@@ -752,6 +768,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	// possible offline — so it is carried across the wholesale rebuild.
 	carry := filepath.Join(omk, "snapshot-carry")
 	if err := os.RemoveAll(carry); err != nil {
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
 	for _, rel := range keptOrder {
@@ -767,13 +784,16 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		if err := CopyEntry(old, filepath.Join(carry, rel)); err != nil {
+			fmt.Fprintf(stderr, msgPrefixedErr, err)
 			return 1
 		}
 	}
 	if err := os.RemoveAll(filepath.Join(omk, "payload-snapshot")); err != nil {
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
 	if err := os.MkdirAll(filepath.Join(omk, "payload-snapshot"), 0o755); err != nil {
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
 	// Remember a source install so a bare re-run refreshes the same source.
@@ -781,6 +801,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	// in place; the precedence above decides who wins.
 	if rememberedSource != "" {
 		if err := os.WriteFile(filepath.Join(omk, "source"), []byte(rememberedSource+"\n"), 0o644); err != nil {
+			fmt.Fprintf(stderr, msgPrefixedErr, err)
 			return 1
 		}
 	}
@@ -799,6 +820,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 		if err := CopyEntry(filepath.Join(root, rel), filepath.Join(omk, "payload-snapshot", rel)); err != nil {
 			// A mid-loop failure exits 1 with the prior placed.tsv intact:
 			// WritePlaced runs only after this loop finishes.
+			fmt.Fprintf(stderr, msgPrefixedErr, err)
 			return 1
 		}
 		rows = append(rows, state.PlacedRow{
@@ -814,6 +836,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		if err := CopyEntry(src, filepath.Join(snapRoot, rel)); err != nil {
+			fmt.Fprintf(stderr, msgPrefixedErr, err)
 			return 1
 		}
 		rows = append(rows, state.PlacedRow{
@@ -837,12 +860,14 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			if err := CopyEntry(src, filepath.Join(snapRoot, rel)); err != nil {
+				fmt.Fprintf(stderr, msgPrefixedErr, err)
 				return 1
 			}
 		}
 		rows = append(rows, keptPrior[rel])
 	}
 	if err := os.RemoveAll(carry); err != nil {
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
 	// The disabled-files sidecar is rewritten wholesale to exactly the rows
@@ -855,9 +880,11 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 		declinedSet[rel] = true
 	}
 	if err := state.WriteDisabledFiles(omk, declinedSet); err != nil {
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
 	if err := state.WritePlaced(filepath.Join(omk, "placed.tsv"), rows); err != nil {
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
 
@@ -897,8 +924,12 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 			hf := filepath.Join(hooksDir, name)
 			if content, rerr := os.ReadFile(hf); rerr == nil && isStockGitLFSHook(hf, content) {
 				bdir := filepath.Join(omk, "displaced-hooks")
-				if os.MkdirAll(bdir, 0o755) == nil {
-					_ = os.WriteFile(filepath.Join(bdir, name), content, 0o755)
+				berr := os.MkdirAll(bdir, 0o755)
+				if berr == nil {
+					berr = os.WriteFile(filepath.Join(bdir, name), content, 0o755)
+				}
+				if berr != nil {
+					fmt.Fprintf(stderr, msgLFSStubBackupFailed, name, berr)
 				}
 			}
 			if err := hook.Write(hooksDir, name); err != nil {
@@ -911,6 +942,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 		// omakase's own bytes — a foreign hook is never touched.
 		if hf := filepath.Join(hooksDir, name); hook.Matches(hf, name) {
 			if err := removeF(hf); err != nil {
+				fmt.Fprintf(stderr, msgPrefixedErr, err)
 				return 1
 			}
 		}
@@ -1026,6 +1058,7 @@ func placeFile(src, rel, root string, umask os.FileMode, stderr io.Writer) int {
 		return 1
 	}
 	if err := CopyEntry(src, dest); err != nil {
+		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
 	if strings.HasSuffix(rel, ".sh") && !isSymlink(dest) {

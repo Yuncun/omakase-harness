@@ -130,7 +130,13 @@ func runGateHook(name string, hookArgs []string, repo *state.Repo, stdin io.Read
 	// refs past the cut (git deliberately tolerates a hook that stops
 	// reading, so nothing fails).
 	if name == "pre-push" {
-		refs, _ := io.ReadAll(stdin)
+		// A failed read is a truncated ref list, and both readers below
+		// would silently act on it — fail closed like every other gate step.
+		refs, rerr := io.ReadAll(stdin)
+		if rerr != nil {
+			fmt.Fprintf(stderr, msgHookStdinReadFailed, name, rerr)
+			return 1
+		}
 		if code := runGitLFS(name, hookArgs, root, bytes.NewReader(refs), stdout, stderr, true); code != 0 {
 			return code
 		}
@@ -271,6 +277,7 @@ func healWorktree(repo *state.Repo, stderr io.Writer) int {
 			continue
 		}
 		if err := CopyEntry(snapEntry, dest); err != nil {
+			fmt.Fprintf(stderr, msgPrefixedErr, err)
 			continue
 		}
 		restored++

@@ -1,12 +1,14 @@
 package overlay
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Yuncun/omakase-harness/internal/hook"
@@ -90,6 +92,19 @@ func TestHookGateBlocksWhenNotInstalled(t *testing.T) {
 	}
 	if !strings.Contains(errb.String(), "BLOCKING") || !strings.Contains(errb.String(), "omakase init") {
 		t.Errorf("stderr = %q, want BLOCKING + fix line", errb.String())
+	}
+}
+
+// A pre-push whose stdin read fails must fail closed: the git-lfs forward
+// and the gate scoper would otherwise act on a truncated ref list.
+func TestHookPrePushStdinReadErrorBlocks(t *testing.T) {
+	hookRepo(t)
+	var out, errb strings.Builder
+	if code := RunHook([]string{"pre-push"}, iotest.ErrReader(errors.New("read failed")), &out, &errb); code != 1 {
+		t.Fatalf("exit = %d, want 1; stderr=%q", code, errb.String())
+	}
+	if !strings.Contains(errb.String(), "BLOCKING") {
+		t.Errorf("stderr = %q, want a BLOCKING message", errb.String())
 	}
 }
 

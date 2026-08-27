@@ -2,6 +2,7 @@ package gate
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Yuncun/omakase-harness/internal/state"
@@ -675,6 +677,24 @@ func TestRunHook_PrePushStdinSharedAcrossGates(t *testing.T) {
 	}
 	if !hasRow(led, "r1", "pass") || !hasRow(led, "r2", "pass") {
 		t.Fatalf("both gates must have run and passed: %q", led)
+	}
+}
+
+// A pre-push stdin that fails mid-read must fail closed: the scoper and the
+// checks would otherwise silently act on a truncated ref list.
+func TestRunHook_PrePushStdinReadErrorFailsClosed(t *testing.T) {
+	root, omk := newRepo(t)
+	writeSnapshotManifest(t, omk, "gate: g\n  hook: pre-push\n  run: exit 0\n")
+	var out bytes.Buffer
+	code := RunHook("pre-push", root, omk, iotest.ErrReader(errors.New("read failed")), &out, &out)
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1; output=%q", code, out.String())
+	}
+	if !strings.Contains(out.String(), "BLOCKING") {
+		t.Errorf("output = %q, want a BLOCKING message", out.String())
+	}
+	if led, _ := os.ReadFile(filepath.Join(omk, "ledger.tsv")); len(led) != 0 {
+		t.Errorf("no gate must run on a stdin read failure; ledger = %q", led)
 	}
 }
 
