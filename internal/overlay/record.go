@@ -33,11 +33,7 @@ func RunRecord(argv []string, stdout, stderr io.Writer) int {
 		os.Unsetenv(v)
 	}
 
-	wd, err := os.Getwd()
-	var repo *state.Repo
-	if err == nil {
-		repo, err = state.Discover(wd)
-	}
+	repo, err := state.DiscoverCwd()
 	if err != nil {
 		fmt.Fprintln(stderr, msgNotAGitRepo)
 		return 1

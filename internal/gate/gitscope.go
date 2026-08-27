@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Yuncun/omakase-harness/internal/gitx"
 )
 
 // appendRow appends one ledger row `epoch \t name \t verdict \t sha` to
@@ -73,11 +75,7 @@ func disabledSet(omk string) map[string]bool {
 // HEAD, or no git). It tags every ledger row with the commit being
 // committed/pushed and is the cache key.
 func headSHA(root string) string {
-	out, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimRight(string(out), "\n")
+	return gitx.OutOr(root, "rev-parse", "HEAD")
 }
 
 // resolveBase resolves the base ref a glob range diffs against, trying
@@ -86,14 +84,12 @@ func headSHA(root string) string {
 // which the caller treats as "run unscoped".
 func resolveBase(root string) (string, bool) {
 	var cands []string
-	if out, err := exec.Command("git", "-C", root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "origin/HEAD").Output(); err == nil {
-		if s := strings.TrimRight(string(out), "\n"); s != "" {
-			cands = append(cands, s)
-		}
+	if out, err := gitx.Out(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "origin/HEAD"); err == nil && out != "" {
+		cands = append(cands, out)
 	}
 	cands = append(cands, "origin/master", "origin/main")
 	for _, c := range cands {
-		if exec.Command("git", "-C", root, "rev-parse", "--verify", "--quiet", c+"^{commit}").Run() == nil {
+		if gitx.Quiet(root, "rev-parse", "--verify", "--quiet", c+"^{commit}") {
 			return c, true
 		}
 	}
@@ -124,11 +120,11 @@ func anyMatches(changed, patterns []string) bool {
 // path anywhere in the branch's history keeps matching forever. ok is false
 // when git itself failed, which the caller treats as "run unscoped".
 func stagedMatches(root string, patterns []string) (matched, ok bool) {
-	out, err := exec.Command("git", "-C", root, "diff", "--cached", "--name-only", "-z").Output()
+	out, err := gitx.Out(root, "diff", "--cached", "--name-only", "-z")
 	if err != nil {
 		return false, false
 	}
-	return anyMatches(strings.Split(strings.TrimRight(string(out), "\x00"), "\x00"), patterns), true
+	return anyMatches(gitx.SplitNUL(out), patterns), true
 }
 
 // zeroSHA matches the all-zero object id git uses in pre-push ref lines for
@@ -194,11 +190,11 @@ func pushedMatches(root string, stdinRefs []byte, patterns []string) (matched, o
 // glob matcher and its gate silently drops out of scope (fail-open). NUL
 // termination also keeps a path containing a newline one record.
 func gitDiffNames(root, rng string) ([]string, error) {
-	out, err := exec.Command("git", "-C", root, "diff", "--name-only", "-z", rng).Output()
+	out, err := gitx.Out(root, "diff", "--name-only", "-z", rng)
 	if err != nil {
 		return nil, err
 	}
-	return strings.Split(strings.TrimRight(string(out), "\x00"), "\x00"), nil
+	return gitx.SplitNUL(out), nil
 }
 
 // hasFreshPass reports whether omk/ledger.tsv already carries a `pass` row for

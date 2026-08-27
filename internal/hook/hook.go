@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+
+	"github.com/Yuncun/omakase-harness/internal/harness"
 )
 
 // StableBinPath is the machine-wide binary location the dispatchers (and
@@ -27,19 +29,11 @@ import (
 // keep the extensionless spelling because Git for Windows' bash resolves
 // "omakase" to omakase.exe via the MSYS .exe fallback in stat and exec.
 func StableBinPath() string {
-	cache := os.Getenv("XDG_CACHE_HOME")
-	if cache == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		cache = filepath.Join(home, ".cache")
-	}
 	bin := "omakase"
 	if runtime.GOOS == "windows" {
 		bin = "omakase.exe"
 	}
-	return filepath.Join(cache, "omakase", "bin", "current", bin)
+	return harness.CacheDir("bin", "current", bin)
 }
 
 // Names lists the hooks omakase dispatches — the fixed set init writes,

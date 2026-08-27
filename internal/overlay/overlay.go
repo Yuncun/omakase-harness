@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/Yuncun/omakase-harness/internal/gitx"
 	"github.com/Yuncun/omakase-harness/internal/harness"
 )
 
@@ -257,7 +257,7 @@ func sharedTopdirs(root string, placed []string) []string {
 // Masked (skip-worktree) entries still count: the project can add a new file
 // there tomorrow, and that file must stay visible.
 func gitTracksUnder(root, dir string) bool {
-	out, err := exec.Command("git", "-C", root, "ls-files", "-z", "--", dir).Output()
+	out, err := gitx.Out(root, "ls-files", "-z", "--", dir)
 	if err != nil {
 		return false
 	}

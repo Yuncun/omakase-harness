@@ -40,12 +40,7 @@ func RunDiff(argv []string, stdout, stderr io.Writer) int {
 		names = append(names, state.UserRel(a))
 	}
 
-	wd, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintln(stderr, msgNotAGitRepo)
-		return 1
-	}
-	repo, err := state.Discover(wd)
+	repo, err := state.DiscoverCwd()
 	if err != nil {
 		fmt.Fprintln(stderr, msgNotAGitRepo)
 		return 1

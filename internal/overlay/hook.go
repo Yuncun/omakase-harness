@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Yuncun/omakase-harness/internal/fsx"
 	"github.com/Yuncun/omakase-harness/internal/gate"
 	"github.com/Yuncun/omakase-harness/internal/hook"
 	"github.com/Yuncun/omakase-harness/internal/state"
@@ -58,11 +59,7 @@ func RunHook(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		os.Unsetenv(v)
 	}
 
-	wd, err := os.Getwd()
-	var repo *state.Repo
-	if err == nil {
-		repo, err = state.Discover(wd)
-	}
+	repo, err := state.DiscoverCwd()
 	if err != nil {
 		if !isGate {
 			return 0
@@ -74,7 +71,7 @@ func RunHook(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Not installed: no harness state to run. A dispatcher only exists where
 	// init wrote it, so this is a torn state (state wiped without `omakase
 	// remove`) — gate hooks refuse rather than silently running nothing.
-	if !fileRegular(filepath.Join(repo.OMK, "placed.tsv")) {
+	if !fsx.IsRegular(filepath.Join(repo.OMK, "placed.tsv")) {
 		if !isGate {
 			return 0
 		}
@@ -274,7 +271,7 @@ func healWorktree(repo *state.Repo, stderr io.Writer) int {
 			continue
 		}
 		restored++
-		if strings.HasSuffix(rel, ".sh") && !isSymlink(dest) {
+		if strings.HasSuffix(rel, ".sh") && !fsx.IsSymlink(dest) {
 			if info, statErr := os.Stat(dest); statErr == nil {
 				os.Chmod(dest, info.Mode().Perm()|(0o111&^umask))
 			}

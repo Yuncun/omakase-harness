@@ -128,11 +128,7 @@ func hasHelpFlag(args []string) bool {
 // carrying a placed overlay (placed.tsv) — the installed-here signal the
 // wired-by-default gate keys on.
 func overlayInstalled() bool {
-	wd, err := os.Getwd()
-	if err != nil {
-		return false
-	}
-	repo, err := state.Discover(wd)
+	repo, err := state.DiscoverCwd()
 	if err != nil {
 		return false
 	}

@@ -25,7 +25,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Yuncun/omakase-harness/internal/fsx"
 	"github.com/Yuncun/omakase-harness/internal/gate"
+	"github.com/Yuncun/omakase-harness/internal/gitx"
 	"github.com/Yuncun/omakase-harness/internal/harness"
 	"github.com/Yuncun/omakase-harness/internal/hook"
 	"github.com/Yuncun/omakase-harness/internal/probe"
@@ -89,12 +91,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	}
 
 	// ---- repo discovery ----
-	wd, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintln(stderr, msgNotAGitRepo)
-		return 1
-	}
-	repo, err := state.Discover(wd)
+	repo, err := state.DiscoverCwd()
 	if err != nil {
 		fmt.Fprintln(stderr, msgNotAGitRepo)
 		return 1
@@ -161,8 +158,8 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	// harness can never be changed.
 	payloadOverride := os.Getenv("OMAKASE_PAYLOAD") != ""
 	remembered := state.FirstLine(filepath.Join(omk, "source"))
-	if (explicitSource || (payloadOverride && remembered != "")) && fileRegular(filepath.Join(omk, "placed.tsv")) {
-		gd := gitOutTrim(root, "rev-parse", "--absolute-git-dir")
+	if (explicitSource || (payloadOverride && remembered != "")) && fsx.IsRegular(filepath.Join(omk, "placed.tsv")) {
+		gd := gitx.OutOr(root, "rev-parse", "--absolute-git-dir")
 		mainRoot := state.WorktreeRoots(root)[0]
 		if gd != "" && filepath.Clean(gd) != common && filepath.Clean(root) != filepath.Clean(mainRoot) {
 			// The canonical label, exactly as runSource records it — a
@@ -198,7 +195,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	// install writes placed.tsv but remembers no source, and that repo must
 	// never be told "no harness is installed" while its gates are live.
 	if source == "" && os.Getenv("OMAKASE_PAYLOAD") == "" {
-		if fileRegular(filepath.Join(omk, "placed.tsv")) {
+		if fsx.IsRegular(filepath.Join(omk, "placed.tsv")) {
 			fmt.Fprintln(stdout, msgRefreshNoRememberedSource)
 		} else {
 			fmt.Fprintln(stdout, msgRefreshNothingInstalled)
@@ -278,7 +275,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	// A harness that still ships lefthook-local.yml is from before the gate
 	// module; omakase no longer reads it. Refuse with migration instructions,
 	// place nothing (the unchanged refuse-invariant).
-	if fileRegular(filepath.Join(payload, "lefthook-local.yml")) {
+	if fsx.IsRegular(filepath.Join(payload, "lefthook-local.yml")) {
 		fmt.Fprintln(stderr, msgLefthookYmlRefused)
 		return 1
 	}
@@ -293,7 +290,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	// ships one) and keeps the full wiring.
 	gateCount := -1
 	var advisoryNames []string
-	if manifest := filepath.Join(payload, "omakase.manifest"); fileRegular(manifest) {
+	if manifest := filepath.Join(payload, "omakase.manifest"); fsx.IsRegular(manifest) {
 		content, rerr := os.ReadFile(manifest)
 		if rerr != nil {
 			fmt.Fprintf(stderr, msgManifestReadFailed, manifest, rerr)
@@ -325,7 +322,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	var incumbent []string
 	var lfsDisplaced []string
 	resetHooksPath := false
-	hookspath := gitOutTrim(root, "config", "--get", "core.hooksPath")
+	hookspath := gitx.OutOr(root, "config", "--get", "core.hooksPath")
 	if hookspath != "" {
 		var hpAbs string
 		// Both absolute spellings: "/" (Unix, and MSYS-form on Windows)
@@ -348,12 +345,12 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 			resetHooksPath = true
 		}
 	}
-	if strings.TrimRight(gitStdout(root, "ls-files", "--", ".husky"), "\n") != "" {
+	if gitx.OutOr(root, "ls-files", "--", ".husky") != "" {
 		incumbent = append(incumbent, incHuskyTracked)
-	} else if isDir(filepath.Join(root, ".husky")) && !isDir(filepath.Join(payload, ".husky")) {
+	} else if fsx.IsDir(filepath.Join(root, ".husky")) && !fsx.IsDir(filepath.Join(payload, ".husky")) {
 		incumbent = append(incumbent, incHuskyDir)
 	}
-	if fileRegular(filepath.Join(root, "package.json")) && fileMatchesLine(filepath.Join(root, "package.json"), rePrepare) {
+	if fsx.IsRegular(filepath.Join(root, "package.json")) && fileMatchesLine(filepath.Join(root, "package.json"), rePrepare) {
 		incumbent = append(incumbent, incPrepareScript)
 	}
 	// A project's own committed lefthook config: omakase no longer runs
@@ -366,21 +363,21 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	// whole set, not just the two .yml names (a repo committing lefthook.yaml
 	// but not yet lefthook-installed would otherwise slip past). The `:(glob)`
 	// pathspec keeps `*` from crossing '/', so it matches only root-level config.
-	cfgOut := gitStdout(root, "ls-files", "--",
+	cfgOut := gitx.OutOr(root, "ls-files", "--",
 		":(glob)lefthook.*", ":(glob)lefthook-local.*",
 		":(glob).lefthook.*", ":(glob).lefthook-local.*")
-	for _, cfg := range strings.Split(strings.TrimRight(cfgOut, "\n"), "\n") {
+	for _, cfg := range strings.Split(cfgOut, "\n") {
 		if cfg == "" {
 			continue
 		}
 		incumbent = append(incumbent, fmt.Sprintf(incLefthookCfg, cfg))
 	}
-	if strings.TrimRight(gitStdout(root, "ls-files", "--", ".lefthook"), "\n") != "" {
+	if gitx.OutOr(root, "ls-files", "--", ".lefthook") != "" {
 		incumbent = append(incumbent, incLefthookDir)
 	}
-	preCommitConfig := fileRegular(filepath.Join(root, ".pre-commit-config.yaml"))
+	preCommitConfig := fsx.IsRegular(filepath.Join(root, ".pre-commit-config.yaml"))
 	for _, hf := range sortedHookFiles(hooksDir) {
-		if !fileRegular(hf) {
+		if !fsx.IsRegular(hf) {
 			continue
 		}
 		if strings.HasSuffix(hf, ".sample") || strings.HasSuffix(hf, ".old") {
@@ -434,7 +431,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	// refusal guard above: each of those claims nothing was changed, and
 	// rotating first made that a lie.
 	ledger := filepath.Join(omk, "ledger.tsv")
-	if fileRegular(ledger) && ledgerNeedsRotate(ledger) {
+	if fsx.IsRegular(ledger) && ledgerNeedsRotate(ledger) {
 		os.Rename(ledger, ledger+".pre-v2.bak")
 	}
 
@@ -488,9 +485,9 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	// Prior placed paths from placed.tsv col 1 (fallback placed.list), in
 	// file row order.
 	var priorPaths []string
-	if fileRegular(filepath.Join(omk, "placed.tsv")) {
+	if fsx.IsRegular(filepath.Join(omk, "placed.tsv")) {
 		priorPaths = firstFieldsTSV(filepath.Join(omk, "placed.tsv"))
-	} else if fileRegular(filepath.Join(omk, "placed.list")) {
+	} else if fsx.IsRegular(filepath.Join(omk, "placed.list")) {
 		priorPaths = firstFieldsTSV(filepath.Join(omk, "placed.list"))
 	}
 	for _, rel := range priorPaths {
@@ -656,7 +653,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	// hashes to what init placed is deleted (and empty dirs pruned); a local
 	// edit is warned about and kept.
 	var swept []string
-	if fileRegular(filepath.Join(omk, "placed.tsv")) {
+	if fsx.IsRegular(filepath.Join(omk, "placed.tsv")) {
 		for _, row := range state.ReadPlaced(filepath.Join(omk, "placed.tsv")) {
 			rel := row.Rel
 			if rel == "" {
@@ -695,7 +692,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 	// to git a symlink is a blob — a slashed entry would never match (#148).
 	isDirRoot := func(p string) bool {
 		q := filepath.Join(root, p)
-		return !isSymlink(q) && isDir(q)
+		return !fsx.IsSymlink(q) && fsx.IsDir(q)
 	}
 	consented := append(append(append([]string{}, placed...), declinedKept...), keptOrder...)
 	prefixes := DerivePrefixes(consented, sharedTopdirs(root, consented), isDirRoot, wtincTracked)
@@ -865,7 +862,7 @@ func RunInit(argv []string, stdout, stderr io.Writer) int {
 
 	// ---- redundant hooksPath reset ----
 	if resetHooksPath {
-		exec.Command("git", "-C", root, "config", "--unset", "core.hooksPath").Run() // 2>/dev/null || true
+		gitx.Quiet(root, "config", "--unset", "core.hooksPath") // 2>/dev/null || true
 		fmt.Fprintln(stdout, msgClearedHooksPath)
 	}
 
@@ -1021,14 +1018,14 @@ func placeFile(src, rel, root string, umask os.FileMode, stderr io.Writer) int {
 		fmt.Fprintf(stderr, msgPrefixedErr, err)
 		return 1
 	}
-	if isDir(dest) && !isSymlink(dest) {
+	if fsx.IsDir(dest) && !fsx.IsSymlink(dest) {
 		fmt.Fprintf(stderr, msgOverlayDirInWay, rel)
 		return 1
 	}
 	if err := CopyEntry(src, dest); err != nil {
 		return 1
 	}
-	if strings.HasSuffix(rel, ".sh") && !isSymlink(dest) {
+	if strings.HasSuffix(rel, ".sh") && !fsx.IsSymlink(dest) {
 		if info, err := os.Stat(dest); err == nil {
 			// chmod +x: add execute bits, masked by umask.
 			os.Chmod(dest, info.Mode().Perm()|(0o111&^umask))
@@ -1226,7 +1223,7 @@ func checkBaseDowngrade(root, omk, payload string, stderr io.Writer) int {
 	if !okIn || !okRepo || !versionLess(iv, rv) {
 		return 0
 	}
-	if !fileRegular(filepath.Join(omk, "placed.tsv")) && gitTracked(root, ".omakase/VERSION") {
+	if !fsx.IsRegular(filepath.Join(omk, "placed.tsv")) && gitTracked(root, ".omakase/VERSION") {
 		return 0
 	}
 	// Name the remembered source in the deliberate-downgrade path: remove
@@ -1299,11 +1296,15 @@ func gitMasked(root, rel string) bool {
 // entry's status letter and raw name (-z: quoting would break the name
 // comparison). ok is false when git failed or nothing matched.
 func lsFileTag(root, spec string) (byte, string, bool) {
-	out, err := exec.Command("git", "-C", root, "ls-files", "-z", "-v", "--", spec).Output()
+	out, err := gitx.Out(root, "ls-files", "-z", "-v", "--", spec)
 	if err != nil {
 		return 0, "", false
 	}
-	entry, _, _ := strings.Cut(string(out), "\x00")
+	entries := gitx.SplitNUL(out)
+	if len(entries) == 0 {
+		return 0, "", false
+	}
+	entry := entries[0]
 	if len(entry) < 3 || entry[1] != ' ' {
 		return 0, "", false
 	}
@@ -1320,43 +1321,13 @@ func gitTracked(root, rel string) bool {
 	if rel == "" {
 		return false // :(icase) with an empty pattern matches every tracked file
 	}
-	if exec.Command("git", "-C", root, "ls-files", "--error-unmatch", "--", rel).Run() == nil {
+	if gitx.Tracked(root, rel) {
 		return true
 	}
-	if gitOutTrim(root, "config", "--get", "--type=bool", "core.ignorecase") != "true" {
+	if gitx.OutOr(root, "config", "--get", "--type=bool", "core.ignorecase") != "true" {
 		return false
 	}
-	return exec.Command("git", "-C", root, "ls-files", "--error-unmatch", "--", ":(icase)"+rel).Run() == nil
-}
-
-// gitStdout returns a git command's stdout; stderr is discarded and the exit
-// code ignored.
-func gitStdout(root string, args ...string) string {
-	out, _ := exec.Command("git", append([]string{"-C", root}, args...)...).Output()
-	return string(out)
-}
-
-// gitOutTrim returns a git command's stdout with trailing newlines stripped,
-// "" on any error.
-func gitOutTrim(root string, args ...string) string {
-	return strings.TrimRight(gitStdout(root, args...), "\n")
-}
-
-func isDir(p string) bool {
-	info, err := os.Stat(p) // follows symlinks
-	return err == nil && info.IsDir()
-}
-
-func isSymlink(p string) bool {
-	info, err := os.Lstat(p)
-	return err == nil && info.Mode()&os.ModeSymlink != 0
-}
-
-// fileRegular reports whether p exists (following symlinks) and is a
-// regular file.
-func fileRegular(p string) bool {
-	info, err := os.Stat(p)
-	return err == nil && info.Mode().IsRegular()
+	return gitx.Quiet(root, "ls-files", "--error-unmatch", "--", ":(icase)"+rel)
 }
 
 // fileExecutable reports whether p is a regular file with at least one
