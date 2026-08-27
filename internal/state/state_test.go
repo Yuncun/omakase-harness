@@ -181,6 +181,54 @@ func TestReadPlaced(t *testing.T) {
 	}
 }
 
+func TestSafeRel(t *testing.T) {
+	cases := []struct {
+		rel  string
+		want bool
+	}{
+		{"file.txt", true},
+		{"a/./b.txt", true},
+		{"a//b.txt", true},
+		{"", false},
+		{".", false},
+		{"..", false},
+		{"a/../b.txt", false},
+		{"../b.txt", false},
+		{"/etc/passwd", false},
+		{`\etc\passwd`, false},
+		{"C:/Windows/system.ini", false},
+		{"c:\\Windows\\system.ini", false},
+		{"a\x00b", false},
+		{"a\x1fb", false},
+		{"a\x7fb", false},
+	}
+	for _, tc := range cases {
+		if got := SafeRel(tc.rel); got != tc.want {
+			t.Errorf("SafeRel(%q) = %v, want %v", tc.rel, got, tc.want)
+		}
+	}
+}
+
+func TestReadPlacedDropsUnsafeRows(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "placed.tsv")
+	writeFile(t, dir, "placed.tsv",
+		"good/file.txt\thash1\n"+
+			"../outside\thash2\n"+
+			"/etc/passwd\thash3\n"+
+			"C:/Windows/system.ini\thash4\n"+
+			"bad\x01path\thash5\n")
+
+	got := ReadPlaced(p)
+	want := []PlacedRow{{Rel: "good/file.txt", Hash: "hash1", Enabled: "1"}}
+	if len(got) != len(want) {
+		t.Fatalf("ReadPlaced: got %d rows, want %d: %+v", len(got), len(want), got)
+	}
+	if got[0] != want[0] {
+		t.Errorf("row 0 = %+v, want %+v", got[0], want[0])
+	}
+}
+
 func TestReadPlacedLegacyFiveColumn(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "placed.tsv")

@@ -3,6 +3,14 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses semantic versioning. Versions before 0.9.0 are in the git history.
 
+## [Unreleased]
+
+### Security
+- Reject unsafe placed paths before removal and empty-directory pruning.
+- Reject source refs that could be interpreted as checkout options or traversal.
+- Refuse Git remote-helper transports and disable the ext protocol during cloning.
+- Strip terminal controls from manifest gate and advisory purposes and glob patterns.
+
 ## [0.31.0] — 2026-08-03
 
 ### Added

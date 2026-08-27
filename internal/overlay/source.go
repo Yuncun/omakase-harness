@@ -40,6 +40,14 @@ var reOwnerRepo = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-
 // (`owner/repo/sub/dir`, GitHub Actions' `uses:` shape).
 var reOwnerRepoSub = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)/(.+)$`)
 
+// reSourceRef bounds a `#ref` pin to branch and tag shapes, so a pin can never
+// reach git as an option or a path.
+var reSourceRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/+-]*$`)
+
+// reRemoteHelperSource matches a `transport::` prefix. Remote helpers such as
+// `ext::` run a command during clone, so such a source is refused.
+var reRemoteHelperSource = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*::`)
+
 // basePayloadOverride is a test seam for the binary-relative base payload.
 // It is "" in production; tests set it because os.Executable points at the
 // test binary, not a deployed omakase.
@@ -139,6 +147,15 @@ type sourceResult struct {
 // code. On success the caller must `defer os.RemoveAll(result.merged)` so
 // the staging dir is removed on every subsequent exit path.
 func runSource(source, sourceRef, sourceSub, basePayload string, stdout, stderr io.Writer) (sourceResult, int) {
+	if sourceRef != "" && (!reSourceRef.MatchString(sourceRef) || strings.Contains(sourceRef, "..")) {
+		fmt.Fprint(stderr, msgSourceRefInvalid)
+		return sourceResult{}, 1
+	}
+	if reRemoteHelperSource.MatchString(source) && !pathExists(source) {
+		fmt.Fprint(stderr, msgSourceRemoteHelperRefused)
+		return sourceResult{}, 1
+	}
+
 	// Fail before any clone/fetch when the merge base is absent: a missing
 	// base means an explicit handoff (OMAKASE_BASE_PAYLOAD, see ensureBasePayload)
 	// never happened. The message names the path so a bad handoff is
@@ -292,7 +309,8 @@ func fetchSource(src, subpath, sourceRef string, stdout, stderr io.Writer) (payl
 		// places CRLF-rewritten bytes and an sh gate script dies at commit
 		// time on a \r shebang.
 		clone := exec.Command("git", "clone", "-q",
-			"-c", "core.autocrlf=false", "-c", "core.eol=lf", "--", src, cache)
+			"-c", "core.autocrlf=false", "-c", "core.eol=lf",
+			"-c", "protocol.ext.allow=never", "--", src, cache)
 		clone.Stdout = stdout // -q: silent on success
 		clone.Stderr = stderr
 		if err := clone.Run(); err != nil {

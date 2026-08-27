@@ -119,6 +119,34 @@ type PlacedRow struct {
 	Enabled string
 }
 
+// SafeRel accepts only a portable, repo-relative ledger path. Backslashes are
+// separators here even on Unix so a ledger remains safe when it travels.
+func SafeRel(rel string) bool {
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) {
+		return false
+	}
+	if len(rel) >= 2 && ((rel[0] >= 'A' && rel[0] <= 'Z') || (rel[0] >= 'a' && rel[0] <= 'z')) && rel[1] == ':' {
+		return false
+	}
+	for i := 0; i < len(rel); i++ {
+		if rel[i] < 0x20 || rel[i] == 0x7f {
+			return false
+		}
+	}
+	slash := strings.ReplaceAll(rel, `\`, "/")
+	for _, segment := range strings.Split(slash, "/") {
+		if segment == ".." {
+			return false
+		}
+	}
+	for _, segment := range strings.Split(slash, "/") {
+		if segment != "" && segment != "." {
+			return true
+		}
+	}
+	return false
+}
+
 // DisabledFilesName is the sidecar beside placed.tsv listing the placed
 // paths toggled off, one per line — the same existence-is-the-mark shape as
 // disabled-gates and the kept/ tree.
@@ -129,8 +157,8 @@ const DisabledFilesName = "disabled-files"
 // src, hash, enabled) and is still read — a row with 4+ fields takes its
 // hash from field 4 and its enabled from field 5. Enabled is then derived:
 // "0" if the legacy field said so or the disabled-files sidecar (read from
-// placed.tsv's directory) lists the path, else "1". Rows with an empty Rel
-// are dropped. A missing file returns nil; order is preserved.
+// placed.tsv's directory) lists the path, else "1". Rows with an empty or
+// unsafe Rel are dropped. A missing file returns nil; order is preserved.
 func ReadPlaced(path string) []PlacedRow {
 	f, err := os.Open(path)
 	if err != nil {
@@ -163,7 +191,7 @@ func ReadPlaced(path string) []PlacedRow {
 				row.Hash = fields[1]
 			}
 		}
-		if row.Rel == "" {
+		if !SafeRel(row.Rel) {
 			continue
 		}
 		if disabled[row.Rel] {
